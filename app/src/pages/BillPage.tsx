@@ -4,7 +4,8 @@ import { ArrowRight, ClipboardPlus, Search, Scale, Upload, X } from "lucide-reac
 import { data, P } from "../data";
 import { sendBillLines } from "../ops/ext/bill-request";
 import type { Method } from "../data/types";
-import { useBoq, type Line } from "../lib/boq";
+import { useBoq, useServerMismatch, type Line } from "../lib/boq";
+import { AddManualLine } from "../components/ManualLines";
 import { fmtMoney, fmtNum, fmtQty, unitLabel } from "../lib/format";
 import { useApp } from "../lib/store";
 import { useMedia } from "../lib/useMedia";
@@ -21,6 +22,7 @@ type Filter = "all" | Method | "findings" | "adjusted";
 export function BillPage() {
   const t = useT();
   const boq = useBoq();
+  const serverTotal = useServerMismatch(boq);
   const lang = useApp((s) => s.lang);
   const activeProjectId = useApp((s) => s.activeProjectId);
   const [params, setParams] = useSearchParams();
@@ -107,27 +109,34 @@ export function BillPage() {
     if (building !== "all" && l.building !== building) return false;
     if (filter === "findings" && !l.checks.some((c) => c.severity !== "ok")) return false;
     if (filter === "adjusted" && !l.adjusted) return false;
-    if ((filter === "schedule" || filter === "image" || filter === "derived") && l.method !== filter) return false;
+    if ((filter === "schedule" || filter === "image" || filter === "derived" || filter === "manual") && l.method !== filter) return false;
     const q = query.trim().toLowerCase();
     if (!q) return true;
-    return `${l.code} ${l.az} ${l.en} ${l.items.flatMap((i) => i.src.map((s) => `${s.sheet} ${s.quote}`)).join(" ")}`.toLowerCase().includes(q);
+    return `${l.code} ${l.az} ${l.en} ${l.reason ?? ""} ${l.items.flatMap((i) => i.src.map((s) => `${s.sheet} ${s.quote}`)).join(" ")}`.toLowerCase().includes(q);
   };
 
-  const visible = useMemo(() => boq.lines.filter(matches), [boq.lines, building, filter, query]);
+  const allLines = useMemo(() => [...boq.lines, ...boq.manual.lines], [boq.lines, boq.manual.lines]);
+  // manual lines without a structure belong to the whole project and show under every structure filter
+  const visible = useMemo(
+    () => allLines.filter((l) => (l.manual && !l.building ? matches({ ...l, building: building === "all" ? l.building : building }) : matches(l))),
+    [allLines, building, filter, query],
+  );
   const visibleIds = useMemo(() => new Set(visible.map((l) => l.id)), [visible]);
-  const selected = boq.lines.find((l) => l.id === selectedId) ?? null;
+  const visibleManual = boq.manual.lines.filter((l) => visibleIds.has(l.id));
+  const selected = allLines.find((l) => l.id === selectedId) ?? null;
 
   const counts = useMemo(() => {
-    const base = boq.lines.filter((l) => building === "all" || l.building === building);
+    const base = allLines.filter((l) => building === "all" || l.building === building || (l.manual && !l.building));
     return {
       all: base.length,
       schedule: base.filter((l) => l.method === "schedule").length,
       derived: base.filter((l) => l.method === "derived").length,
       image: base.filter((l) => l.method === "image").length,
+      manual: base.filter((l) => l.method === "manual").length,
       findings: base.filter((l) => l.checks.some((c) => c.severity !== "ok")).length,
       adjusted: base.filter((l) => l.adjusted).length,
     };
-  }, [boq.lines, building]);
+  }, [allLines, building]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -147,7 +156,7 @@ export function BillPage() {
     tableRef.current?.querySelector(`[data-line="${CSS.escape(selectedId)}"]`)?.scrollIntoView({ block: "nearest" });
   }, [selectedId]);
 
-  const shownTotal = visible.reduce((a, l) => a + l.amount, 0);
+  const shownTotal = Math.round(visible.reduce((a, l) => a + Math.round(l.amount * 100), 0)) / 100;
   const pickedTotal = boq.lines.reduce((a, l) => (picked.has(l.id) ? a + l.amount : a), 0);
   const compact = narrow && Boolean(selected);
   const span = compact ? 2 : 4;
@@ -158,7 +167,7 @@ export function BillPage() {
         title={t("Bill of quantities")}
         lead={
           <>
-            {visible.length === boq.lines.length ? t("{n} lines", { n: boq.lines.length }) : t("{v} of {n} lines", { v: visible.length, n: boq.lines.length })}, {t("measured works")}{" "}
+            {visible.length === allLines.length ? t("{n} lines", { n: allLines.length }) : t("{v} of {n} lines", { v: visible.length, n: allLines.length })}, {t("works")}{" "}
             <span className="num-inline">{fmtMoney(shownTotal)}</span> {t("AZN before mark-ups. Select a line to see the sheet it was read from.")}
           </>
         }
@@ -233,11 +242,24 @@ export function BillPage() {
             { value: "schedule", label: t("Printed"), count: counts.schedule },
             { value: "derived", label: t("Derived"), count: counts.derived },
             { value: "image", label: t("From image"), count: counts.image },
+            ...(counts.manual ? [{ value: "manual" as Filter, label: t("Manual"), count: counts.manual }] : []),
             { value: "findings", label: t("With findings"), count: counts.findings },
             ...(counts.adjusted ? [{ value: "adjusted" as Filter, label: t("Adjusted"), count: counts.adjusted }] : []),
           ]}
         />
+        <AddManualLine />
       </div>
+
+      {boq.unpriced ? (
+        <p className="notice notice-warn">
+          {t("{n} line(s) have no rate yet, so they add nothing to the total. Price them on the Rates page.", { n: boq.unpriced })}
+        </p>
+      ) : null}
+      {serverTotal != null ? (
+        <p className="notice notice-bad">
+          {t("The server calculated a total of {s} AZN for the saved bill. Reload the page to see its figures.", { s: fmtMoney(serverTotal) })}
+        </p>
+      ) : null}
 
       {picking ? (
         <div className="bill-pick-hint" role="status">
@@ -322,6 +344,27 @@ export function BillPage() {
                   </Fragment>
                 );
               })}
+              {visibleManual.length ? (
+                <>
+                  <tr className="row-building">
+                    <td className="num">M</td>
+                    <td colSpan={span}>{t("Manual lines (not read from the drawings)")}</td>
+                    <td className="num">{fmtMoney(boq.manual.total)}</td>
+                    {compact ? null : <td />}
+                  </tr>
+                  {visibleManual.map((l) => (
+                    <LineRow
+                      key={l.id}
+                      line={l}
+                      lang={lang}
+                      compact={compact}
+                      selected={!picking && l.id === selectedId}
+                      picking={false}
+                      onSelect={() => (picking ? undefined : setParam("line", l.id === selectedId ? null : l.id))}
+                    />
+                  ))}
+                </>
+              ) : null}
             </tbody>
           </table>
         )}
@@ -357,7 +400,7 @@ export function BillPage() {
       <Drawer
         open={Boolean(selected)}
         onClose={() => setParam("line", null)}
-        kicker={selected ? `${selected.code}, ${buildingShort(selected.building, lang)}` : null}
+        kicker={selected ? `${selected.code}${selected.building ? `, ${buildingShort(selected.building, lang)}` : ""}` : null}
         title={selected ? ((s) => (s ? (lang === "az" ? s.az : s.en) : ""))(data.sections.find((s) => s.id === selected.section)) : ""}
       >
         {selected ? <LineInspector key={selected.id} line={selected} /> : null}
@@ -387,7 +430,10 @@ function LineRow({ line, lang, compact, selected, picking = false, onSelect }: {
       <td className="desc">
         <span>{lang === "az" ? line.az : line.en}</span>
         {finding ? <span className={`flag flag-${finding.severity}`}>{finding.severity === "error" ? t("Error") : finding.kind === "review" ? t("Review") : finding.kind === "missing" ? t("Missing") : t("Conflict")}</span> : null}
-        {line.adjusted ? <span className="flag flag-adjusted">{line.adjusted === "fix" ? t("Corrected") : t("Overridden")}</span> : null}
+        {line.adjusted ? (
+          <span className="flag flag-adjusted">{line.adjusted === "fix" ? t("Corrected") : line.adjusted === "count" ? t("Counted x{n}", { n: line.count ?? 1 }) : t("Overridden")}</span>
+        ) : null}
+        {line.rate === 0 ? <span className="flag flag-warn">{t("No rate")}</span> : null}
       </td>
       {compact ? null : <td className="unit">{unitLabel(line.unit, lang)}</td>}
       <td className="num">

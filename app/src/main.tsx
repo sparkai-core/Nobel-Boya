@@ -28,6 +28,7 @@ import "./styles/mod-proc-money.css";
 import "./styles/mod-proc-plan.css";
 import "./styles/mod-proc-purchasing.css";
 import "./styles/polish.css";
+import "./styles/estimate-prod.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

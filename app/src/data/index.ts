@@ -96,13 +96,22 @@ export function sheetKind(s: { title: string; titleEn: string; discipline: strin
   return "drawing";
 }
 
+let _sheetToken: string | null = null;
+
+/** Link token for the sheet images of the open project (they are not public). */
+export function setSheetToken(token: string | null) {
+  _sheetToken = token;
+}
+
 /** Image path for a sheet id, or for a project-scoped image path ("<folder>/<id>") from the API. */
-export function sheetImage(id: string, thumb = false) {
+export function sheetImage(id: string, thumb = false, token?: string | null) {
   const path = sheetById.get(id)?.img ?? id;
   const apiUrl = import.meta.env.VITE_API_URL as string | undefined;
-  const base = apiUrl
-    ? apiUrl.replace(/\/+$/, "")
-    : (import.meta.env.BASE_URL || "./");
+  const scoped = path.includes("/");
+  // bundled sample sheets ship with the web app; uploaded projects' sheets come from the API
+  const base = apiUrl && scoped ? apiUrl.replace(/\/+$/, "") : (import.meta.env.BASE_URL || "./");
   const prefix = base.endsWith("/") ? base : `${base}/`;
-  return `${prefix}sheets/${path}${thumb ? ".t" : ""}.webp`;
+  const tok = token ?? _sheetToken;
+  const query = scoped && tok ? `?t=${encodeURIComponent(tok)}` : "";
+  return `${prefix}sheets/${path}${thumb ? ".t" : ""}.webp${query}`;
 }

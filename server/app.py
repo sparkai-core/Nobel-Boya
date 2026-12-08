@@ -338,7 +338,10 @@ def _recent_open(user_id: str, project_id: str) -> bool:
 
 @app.get("/api/projects")
 def get_projects(user: dict = Depends(get_current_user)):
-    return {"projects": db.list_user_projects(user["id"])}
+    projects = db.list_user_projects(user["id"])
+    for p in projects:
+        p["sheet_token"] = _sheet_token(p, user)["sheet_token"]
+    return {"projects": projects}
 
 
 @app.get("/api/projects/{project_id}")

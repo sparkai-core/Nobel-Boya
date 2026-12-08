@@ -1,20 +1,14 @@
 import { Fragment, useMemo, useState } from "react";
-import { RotateCcw, Upload, CheckCircle2, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, RotateCcw, Upload, CheckCircle2, Plus, X, Trash2 } from "lucide-react";
 import { data } from "../data";
-import { useBoq } from "../lib/boq";
+import { buildBoq, useBoq } from "../lib/boq";
 import { fmtMoney, fmtNum, fmtQty, unitLabel } from "../lib/format";
-import { DEFAULT_MARKUPS, useApp, type Markups } from "../lib/store";
+import { useApp } from "../lib/store";
 import { PageHead } from "../components/Shell";
 import { chainLabel, rateDesc, rateGroup } from "../lib/loc";
 import { useT } from "../lib/i18n";
-import { uploadRates, updateManualRate } from "../lib/api";
-
-const MARKUP_LABEL: Record<keyof Markups, string> = {
-  overheads: "Overheads",
-  profit: "Profit",
-  contingency: "Contingency",
-  vat: "VAT",
-};
+import { saveMarkups, uploadRates, updateManualRate } from "../lib/api";
+import type { MarkupRow } from "../lib/estimate";
 
 export function RatesPage() {
   const t = useT();
@@ -24,17 +18,28 @@ export function RatesPage() {
   const mergeServerRates = useApp((s) => s.mergeServerRates);
   const addRateItem = useApp((s) => s.addRateItem);
   const lang = useApp((s) => s.lang);
-  const markups = useApp((s) => s.markups);
   const setRate = useApp((s) => s.setRate);
-  const setMarkup = useApp((s) => s.setMarkup);
-  const resetPricing = useApp((s) => s.resetPricing);
-  const edited = Object.keys(rates).length;
-  const markupEdited = (Object.keys(markups) as (keyof Markups)[]).some((k) => markups[k] !== DEFAULT_MARKUPS[k]);
 
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [rateError, setRateError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAllRates, setShowAllRates] = useState(false);
+
+  const saveRate = (key: string, v: number) => {
+    setRate(key, v);
+    setRateError(null);
+    if (!activeProjectId) return;
+    updateManualRate(activeProjectId, { key, rate: v })
+      .then((res: any) => {
+        if (res?.rate) mergeServerRates({ [key]: res.rate });
+        if (res?.totals) useApp.getState().applyServerState(activeProjectId, { totals: res.totals });
+      })
+      .catch((err) => {
+        setRate(key, null);
+        setRateError(err.message || t("The rate was not saved."));
+      });
+  };
 
   const handleRatesUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -58,8 +63,9 @@ export function RatesPage() {
         .map((x: any) => t("row {r}: {why}", { r: x.row, why: x.reason }))
         .join("; ");
       setUploadMsg(`${file.name}: ${parts.join(", ")}${detail ? ` (${detail})` : ""}`);
+      if (res.totals) useApp.getState().applyServerState(activeProjectId, { totals: res.totals });
     } catch (err: any) {
-      alert(err.message || "Failed to upload rates");
+      setRateError(err.message || t("Failed to upload rates"));
     } finally {
       setUploading(false);
       e.target.value = "";
@@ -120,42 +126,18 @@ export function RatesPage() {
                 <CheckCircle2 size={14} /> {uploadMsg}
               </span>
             ) : null}
-
-            {edited || markupEdited ? (
-              <button type="button" className="btn btn-ghost" onClick={resetPricing}>
-                <RotateCcw size={15} /> {t("Reset to sample rates")}
-              </button>
-            ) : null}
+            {rateError ? <span className="bad-text small">{rateError}</span> : null}
           </div>
         }
       />
 
-      <section className="panel markups">
-        <header className="panel-head">
-          <h2>{t("Mark-ups, in calculation order")}</h2>
-          <span className="muted small">{t("Each step applies to the running total above it")}</span>
-        </header>
-        <div className="markup-grid">
-          {(Object.keys(MARKUP_LABEL) as (keyof Markups)[]).map((k) => {
-            const step = boq.chain.find((c) => c.key === k)!;
-            return (
-              <label key={k} className="markup">
-                <span className="figure-label">{chainLabel(k, MARKUP_LABEL[k], lang)}</span>
-                <span className="markup-input">
-                  <PercentInput value={markups[k]} onChange={(v) => setMarkup(k, v)} />
-                  <span className="muted">%</span>
-                </span>
-                <span className="num muted small">{fmtMoney(step.amount)} AZN</span>
-              </label>
-            );
-          })}
-          <div className="markup total">
-            <span className="figure-label">{t("Total including VAT")}</span>
-            <span className="figure-value num">{fmtMoney(boq.total)}</span>
-            <span className="muted small">AZN</span>
-          </div>
-        </div>
-      </section>
+      <MarkupEditor />
+
+      {boq.unpriced ? (
+        <p className="notice notice-warn">
+          {t("{n} line(s) have no rate yet, so they add nothing to the total. Price them below or upload a rate schedule.", { n: boq.unpriced })}
+        </p>
+      ) : null}
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 20, marginBottom: 12 }}>
         <div style={{ display: "flex", gap: 8 }}>
@@ -221,10 +203,7 @@ export function RatesPage() {
                         value={rates[r.key] ?? r.sample}
                         edited={rates[r.key] != null}
                         onChange={(v) => {
-                          setRate(r.key, v === r.sample ? null : v);
-                          if (activeProjectId) {
-                            updateManualRate(activeProjectId, { key: r.key, rate: v }).catch((err) => alert(err.message || "The rate was not saved."));
-                          }
+                          if (v !== (rates[r.key] ?? r.sample)) saveRate(r.key, v);
                         }}
                       />
                     </td>
@@ -414,24 +393,166 @@ function RateInput({ value, edited, onChange }: { value: number; edited: boolean
   );
 }
 
-function PercentInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+/** Percent shown with up to 4 decimals; the rate is stored as a fraction (18% = 0.18). */
+const pctText = (rate: number) => String(Number((rate * 100).toFixed(4)));
+const fromPct = (pct: number) => Number((pct / 100).toPrecision(12));
+
+function PercentInput({ value, onChange, label }: { value: number; onChange: (v: number) => void; label: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <input
       className="input num"
       inputMode="decimal"
-      value={draft ?? fmtNum(value * 100, 1)}
+      aria-label={label}
+      value={draft ?? pctText(value)}
       onFocus={(e) => {
-        setDraft(String(Math.round(value * 1000) / 10));
+        setDraft(pctText(value));
         requestAnimationFrame(() => e.target.select());
       }}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
         const v = Number(String(draft).replace(",", "."));
-        if (draft != null && Number.isFinite(v) && v >= 0 && v < 100) onChange(v / 100);
+        if (draft != null && draft.trim() !== "" && Number.isFinite(v) && v >= 0 && v <= 100) onChange(fromPct(v));
         setDraft(null);
       }}
       onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
     />
+  );
+}
+
+function MarkupEditor() {
+  const t = useT();
+  const lang = useApp((s) => s.lang);
+  const pid = useApp((s) => s.activeProjectId);
+  const saved = useApp((s) => s.estimate.markups);
+  const custom = useApp((s) => s.estimate.markupsCustom);
+  const adjustments = useApp((s) => s.estimate.adjustments);
+  const rates = useApp((s) => s.rates);
+  const projectRev = useApp((s) => s.projectRev);
+  const [draft, setDraft] = useState<MarkupRow[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const rows = draft ?? saved;
+  const dirty = draft != null && JSON.stringify(draft) !== JSON.stringify(saved);
+  // live preview of the draft: same calculation as the saved bill
+  const preview = useMemo(() => buildBoq(rates, rows, adjustments), [rates, rows, adjustments, projectRev]);
+
+  const edit = (i: number, patch: Partial<MarkupRow>) => setDraft(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const move = (i: number, d: -1 | 1) => {
+    const next = [...rows];
+    const j = i + d;
+    if (j < 0 || j >= next.length) return;
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    setDraft(next);
+  };
+  const add = () => setDraft([...rows, { key: `markup_${rows.length + 1}`, label: t("New mark-up"), rate: 0, base: "running" }]);
+  const remove = (i: number) => setDraft(rows.filter((_, j) => j !== i));
+
+  const save = async (value: MarkupRow[] | "default") => {
+    if (value !== "default" && value.some((m) => !m.label.trim())) return setError(t("Every mark-up needs a name."));
+    setBusy(true);
+    setError("");
+    try {
+      await saveMarkups(pid, value);
+      setDraft(null);
+    } catch (err: any) {
+      setError(err?.message || t("The mark-ups were not saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="panel markups">
+      <header className="panel-head">
+        <h2>{t("Mark-ups, in calculation order")}</h2>
+        <span className="muted small">{t("Each mark-up applies either to the running total above it, or to the works total only.")}</span>
+      </header>
+      <table className="markup-table">
+        <thead>
+          <tr>
+            <th scope="col">{t("Mark-up")}</th>
+            <th scope="col" className="num">{t("Rate, %")}</th>
+            <th scope="col">{t("Applies to")}</th>
+            <th scope="col" className="num">{t("Amount, AZN")}</th>
+            <th scope="col" className="num">{t("Running total")}</th>
+            <th scope="col" aria-label={t("Order")} />
+          </tr>
+        </thead>
+        <tbody>
+          {preview.chain.filter((c) => c.rate == null).map((c) => (
+            <tr key={c.key} className="markup-base">
+              <td>{chainLabel(c.key, c.label, lang)}</td>
+              <td />
+              <td />
+              <td className="num">{fmtMoney(c.amount)}</td>
+              <td className="num">{fmtMoney(c.running)}</td>
+              <td />
+            </tr>
+          ))}
+          {rows.map((m, i) => {
+            const step = preview.chain.filter((c) => c.rate != null)[i];
+            return (
+              <tr key={`${m.key}-${i}`}>
+                <td>
+                  <input className="input" value={m.label} onChange={(e) => edit(i, { label: e.target.value })} aria-label={t("Name of mark-up {n}", { n: i + 1 })} />
+                </td>
+                <td className="num">
+                  <PercentInput value={m.rate} onChange={(v) => edit(i, { rate: v })} label={t("Rate of {m}", { m: m.label })} />
+                </td>
+                <td>
+                  <select className="input" value={m.base} onChange={(e) => edit(i, { base: e.target.value as MarkupRow["base"] })} aria-label={t("What {m} applies to", { m: m.label })}>
+                    <option value="running">{t("Running total")}</option>
+                    <option value="works">{t("Works only")}</option>
+                  </select>
+                </td>
+                <td className="num">{step ? fmtMoney(step.amount) : ""}</td>
+                <td className="num">{step ? fmtMoney(step.running) : ""}</td>
+                <td className="markup-order">
+                  <button type="button" className="icon-btn" onClick={() => move(i, -1)} disabled={i === 0} aria-label={t("Move up")}>
+                    <ArrowUp size={14} />
+                  </button>
+                  <button type="button" className="icon-btn" onClick={() => move(i, 1)} disabled={i === rows.length - 1} aria-label={t("Move down")}>
+                    <ArrowDown size={14} />
+                  </button>
+                  <button type="button" className="icon-btn" onClick={() => remove(i)} aria-label={t("Remove {m}", { m: m.label })}>
+                    <Trash2 size={14} />
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+          <tr className="markup-total">
+            <td>{t("Total including VAT")}</td>
+            <td />
+            <td />
+            <td />
+            <td className="num">{fmtMoney(preview.total)}</td>
+            <td />
+          </tr>
+        </tbody>
+      </table>
+      <div className="markup-actions">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={add} disabled={rows.length >= 10}>
+          <Plus size={14} /> {t("Add mark-up")}
+        </button>
+        {custom || dirty ? (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => save("default")} disabled={busy}>
+            <RotateCcw size={14} /> {t("Restore default mark-ups")}
+          </button>
+        ) : null}
+        {dirty ? (
+          <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDraft(null)} disabled={busy}>
+              {t("Discard changes")}
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => save(rows)} disabled={busy}>
+              {t("Save mark-ups")}
+            </button>
+          </>
+        ) : null}
+        {error ? <span className="bad-text small">{error}</span> : null}
+      </div>
+    </section>
   );
 }

@@ -13,6 +13,7 @@ import PM_SITE_AZ from "./dict/pm-site";
 import PROC_MONEY_AZ from "./dict/proc-money";
 import PROC_PLAN_AZ from "./dict/proc-plan";
 import PROC_PURCHASING_AZ from "./dict/proc-purchasing";
+import ESTIMATE_PROD_AZ from "./dict/estimate-prod";
 
 export type Lang = "az" | "en";
 type Vars = Record<string, string | number>;
@@ -306,7 +307,7 @@ const AZ: Record<string, string> = {
 };
 
 /** Module dictionaries (one file per area, so parallel work never edits the same file). */
-const ALL_AZ: Record<string, string> = { ...OPS_AZ, ...PROC_SOURCING_AZ, ...PROC_ORDERS_AZ, ...PM_SCHEDULE_AZ, ...PM_CONTROL_AZ, ...PM_RECORDS_AZ, ...VENDOR_AZ, ...PM_PLANNING_AZ, ...PM_PROGRESS_AZ, ...PM_SITE_AZ, ...PROC_MONEY_AZ, ...PROC_PLAN_AZ, ...PROC_PURCHASING_AZ, ...AZ };
+const ALL_AZ: Record<string, string> = { ...OPS_AZ, ...PROC_SOURCING_AZ, ...PROC_ORDERS_AZ, ...PM_SCHEDULE_AZ, ...PM_CONTROL_AZ, ...PM_RECORDS_AZ, ...VENDOR_AZ, ...PM_PLANNING_AZ, ...PM_PROGRESS_AZ, ...PM_SITE_AZ, ...PROC_MONEY_AZ, ...PROC_PLAN_AZ, ...PROC_PURCHASING_AZ, ...ESTIMATE_PROD_AZ, ...AZ };
 
 export function translate(lang: Lang, en: string, vars?: Vars) {
   let s = lang === "az" ? (ALL_AZ[en] ?? en) : en;
@@ -343,6 +344,7 @@ export const DISCIPLINE_AZ: Record<string, string> = {
 
 export const CHAIN_AZ: Record<string, string> = {
   works: "Ölçülmüş işlər",
+  manual: "Əl ilə daxil edilmiş sətirlər",
   overheads: "Qaimə xərcləri",
   profit: "Mənfəət",
   contingency: "Gözlənilməz xərclər",

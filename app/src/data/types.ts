@@ -9,7 +9,7 @@ export type Source = {
   role: string | null;
 };
 
-export type Method = "schedule" | "image" | "derived";
+export type Method = "schedule" | "image" | "derived" | "manual";
 
 export type Item = {
   id: string;

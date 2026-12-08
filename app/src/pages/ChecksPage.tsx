@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Check as CheckIcon, Undo2 } from "lucide-react";
+import { removeAdjustment, saveAdjustment } from "../lib/api";
 import { data, itemById } from "../data";
 import type { Check } from "../data/types";
 import { useBoq } from "../lib/boq";
@@ -29,8 +31,23 @@ export function ChecksPage() {
   const t = useT();
   const { checkId } = useParams();
   const navigate = useNavigate();
-  const fixes = useApp((s) => s.fixes);
-  const setFix = useApp((s) => s.setFix);
+  const adjustments = useApp((s) => s.estimate.adjustments);
+  const pid = useApp((s) => s.activeProjectId);
+  const fixes = Object.fromEntries(adjustments.filter((a) => a.kind === "fix_accepted").map((a) => [a.target, true])) as Record<string, boolean>;
+  const [busy, setBusy] = useState(false);
+  const [fixError, setFixError] = useState("");
+  const setFix = async (checkId: string, on: boolean) => {
+    setBusy(true);
+    setFixError("");
+    try {
+      if (on) await saveAdjustment(pid, { kind: "fix_accepted", target: checkId, value: {} });
+      else await removeAdjustment(pid, "fix_accepted", checkId);
+    } catch (err: any) {
+      setFixError(err?.message || t("The change was not saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
   const lang = useApp((s) => s.lang);
   const boq = useBoq();
   const check = (data.checks || []).find((c) => c.id === checkId) ?? (data.checks || [])[0] ?? null;
@@ -116,7 +133,7 @@ export function ChecksPage() {
                   {t("{l}. Bill line {c} changes by {d} AZN before mark-ups.", { l: checkFix(check, lang), c: fixLine?.code ?? "", d: fmtMoney(delta) })}
                 </p>
               </div>
-              <button type="button" className={`btn ${applied ? "btn-ghost" : "btn-primary"}`} onClick={() => setFix(check.id, !applied)}>
+              <button type="button" className={`btn ${applied ? "btn-ghost" : "btn-primary"}`} disabled={busy} onClick={() => setFix(check.id, !applied)}>
                 {applied ? (
                   <>
                     <Undo2 size={15} /> {t("Use the printed value")}
@@ -127,6 +144,7 @@ export function ChecksPage() {
                   </>
                 )}
               </button>
+              {fixError ? <p className="bad-text small">{fixError}</p> : null}
             </div>
           ) : null}
 

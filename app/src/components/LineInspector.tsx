@@ -10,15 +10,39 @@ import { EvidenceCrop } from "./EvidenceCrop";
 import { methodHint, MethodTag, SeverityTag } from "./ui";
 import { buildingShort, checkTitle, formulaText, noteText, sheetTitle } from "../lib/loc";
 import { useT } from "../lib/i18n";
-import { updateManualRate } from "../lib/api";
+import { removeAdjustment, saveAdjustment, updateManualRate } from "../lib/api";
+import { ManualLineEditor } from "./ManualLines";
 
 export function LineInspector({ line }: { line: Line }) {
+  if (line.manual) return <ManualLineEditor line={line} />;
+  return <MeasuredLineInspector line={line} />;
+}
+
+function MeasuredLineInspector({ line }: { line: Line }) {
   const t = useT();
   const lang = useApp((s) => s.lang);
   const setRate = useApp((s) => s.setRate);
+  const mergeServerRates = useApp((s) => s.mergeServerRates);
   const rateOverridden = line.rate !== line.sampleRate;
   const [rateDraft, setRateDraft] = useState<string | null>(null);
+  const [rateError, setRateError] = useState("");
   const other = lang === "az" ? line.en : line.az;
+
+  const saveRate = (v: number) => {
+    const pid = useApp.getState().activeProjectId;
+    setRate(line.rateKey, v);
+    setRateError("");
+    if (!pid) return;
+    updateManualRate(pid, { key: line.rateKey, rate: v })
+      .then((res: any) => {
+        if (res?.rate) mergeServerRates({ [line.rateKey]: res.rate });
+        if (res?.totals) useApp.getState().applyServerState(pid, { totals: res.totals });
+      })
+      .catch((err) => {
+        setRate(line.rateKey, null);
+        setRateError(err.message || t("The rate was not saved."));
+      });
+  };
 
   return (
     <div className="inspector">
@@ -35,7 +59,15 @@ export function LineInspector({ line }: { line: Line }) {
           </span>
           {line.adjusted ? (
             <span className="figure-note">
-              {t("Printed {q}, {how}", { q: fmtQty(line.printedQty, line.unit), how: line.adjusted === "fix" ? t("corrected from a check") : t("overridden by hand") })}
+              {t("Printed {q}, {how}", {
+                q: fmtQty(line.printedQty, line.unit),
+                how:
+                  line.adjusted === "fix"
+                    ? t("corrected from a check")
+                    : line.adjusted === "count"
+                      ? t("counted {n} times", { n: line.count ?? 1 })
+                      : t("overridden by hand"),
+              })}
             </span>
           ) : null}
         </div>
@@ -56,12 +88,10 @@ export function LineInspector({ line }: { line: Line }) {
               onChange={(e) => setRateDraft(e.target.value)}
               onBlur={() => {
                 const v = Number(String(rateDraft).replace(",", "."));
-                if (rateDraft != null && Number.isFinite(v) && v >= 0) {
-                  setRate(line.rateKey, v === line.sampleRate ? null : v);
-                  const pid = useApp.getState().activeProjectId;
-                  if (pid) {
-                    updateManualRate(pid, { key: line.rateKey, rate: v }).catch((err) => alert(err.message || "The rate was not saved."));
-                  }
+                if (rateDraft != null && rateDraft.trim() !== "" && Number.isFinite(v) && v >= 0 && v <= 10_000_000 && v !== line.rate) {
+                  saveRate(v);
+                } else if (rateDraft != null && rateDraft.trim() !== "" && !(Number.isFinite(v) && v >= 0 && v <= 10_000_000)) {
+                  setRateError(t("Enter a rate of zero or more."));
                 }
                 setRateDraft(null);
               }}
@@ -70,12 +100,18 @@ export function LineInspector({ line }: { line: Line }) {
               }}
             />
             {rateOverridden ? (
-              <button type="button" className="icon-btn" title={t("Back to sample rate {r}", { r: fmtNum(line.sampleRate) })} onClick={() => setRate(line.rateKey, null)}>
+              <button type="button" className="icon-btn" title={t("Back to the saved rate {r}", { r: fmtNum(line.sampleRate) })} onClick={() => setRate(line.rateKey, null)}>
                 <RotateCcw size={14} />
               </button>
             ) : null}
           </span>
-          <span className="figure-note">{rateOverridden ? t("Edited. Sample rate {r}", { r: fmtNum(line.sampleRate) }) : t("Sample rate, not from the package")}</span>
+          {rateError ? (
+            <span className="figure-note bad-text">{rateError}</span>
+          ) : (
+            <span className="figure-note">
+              {line.rate === 0 ? t("No rate yet: this line adds nothing to the total") : t("Rate of this project. Changing it changes every line that uses it.")}
+            </span>
+          )}
         </div>
         <div className="figure">
           <span className="figure-label">{t("Amount, AZN")}</span>
@@ -105,16 +141,50 @@ export function LineInspector({ line }: { line: Line }) {
   );
 }
 
+function sheetsOf(item: Item): string[] {
+  const out: string[] = [];
+  for (const s of item.src) if (s.sheet && !out.includes(s.sheet) && (s.role == null || s.role === "repeat")) out.push(s.sheet);
+  return out;
+}
+
 function ItemEvidence({ item, showQty }: { item: Item; showQty: boolean }) {
   const t = useT();
   const lang = useApp((s) => s.lang);
-  const qtyOverrides = useApp((s) => s.qty);
-  const fixes = useApp((s) => s.fixes);
-  const setQty = useApp((s) => s.setQty);
-  const eff = effectiveQty(item, qtyOverrides, fixes);
-  const [editing, setEditing] = useState(false);
+  const pid = useApp((s) => s.activeProjectId);
+  const adjustments = useApp((s) => s.estimate.adjustments);
+  const override = adjustments.find((a) => a.kind === "qty_override" && a.target === item.id);
+  const count = adjustments.find((a) => a.kind === "count" && a.target === item.id);
+  const eff = effectiveQty(item, adjustments);
+  const [editing, setEditing] = useState<null | "qty" | "count">(null);
   const [draft, setDraft] = useState(String(eff.value));
-  const [reason, setReason] = useState(qtyOverrides[item.id]?.reason ?? "");
+  const [reason, setReason] = useState(override?.reason ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const sheets = sheetsOf(item);
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      setEditing(null);
+    } catch (err: any) {
+      setError(err?.message || t("The change was not saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = () => {
+    const v = Number(draft.replace(",", "."));
+    if (!reason.trim()) return setError(t("Give a reason for the change."));
+    if (editing === "count") {
+      if (!Number.isInteger(v) || v < 1 || v > 100000) return setError(t("The count must be a whole number of 1 or more."));
+      return run(() => saveAdjustment(pid, { kind: "count", target: item.id, value: { count: v }, reason: reason.trim() }));
+    }
+    if (!Number.isFinite(v) || v < 0 || v > 1e9) return setError(t("Enter a quantity of zero or more."));
+    return run(() => saveAdjustment(pid, { kind: "qty_override", target: item.id, value: { qty: v }, reason: reason.trim() }));
+  };
 
   return (
     <article className="evidence">
@@ -139,52 +209,83 @@ function ItemEvidence({ item, showQty }: { item: Item; showQty: boolean }) {
           <SourceCard key={i} source={s} itemId={item.id} index={i} />
         ))}
       </div>
+      {sheets.length > 1 ? (
+        <p className="evidence-note">
+          {t("The same line is printed on {n} sheets ({s}) and is counted once.", { n: sheets.length, s: sheets.join(", ") })}
+        </p>
+      ) : null}
       <div className="override">
         {editing ? (
           <form
             className="override-form"
             onSubmit={(e) => {
               e.preventDefault();
-              const v = Number(draft.replace(",", "."));
-              if (!Number.isFinite(v) || v < 0) return;
-              setQty(item.id, v === item.qty && !reason ? null : { qty: v, reason: reason || t("Edited by reviewer") });
-              setEditing(false);
+              submit();
             }}
           >
-            <input className="input num" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={t("Quantity")} autoFocus />
-            <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("Reason")} aria-label={t("Reason for override")} />
-            <button type="submit" className="btn btn-primary btn-sm">
+            <input
+              className="input num"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              aria-label={editing === "count" ? t("Number of elements") : t("Quantity")}
+              inputMode="decimal"
+              autoFocus
+            />
+            <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("Reason (required)")} aria-label={t("Reason for the change")} />
+            <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
               {t("Save")}
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(false)}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(null)} disabled={busy}>
               {t("Cancel")}
             </button>
           </form>
         ) : (
           <div className="override-row">
-            {qtyOverrides[item.id] ? (
+            {override ? (
               <>
                 <span className="small">
-                  {t("Overridden to {q}: {r}", { q: fmtQty(qtyOverrides[item.id]!.qty, item.unit), r: qtyOverrides[item.id]!.reason })}
+                  {t("Overridden to {q}: {r}", { q: fmtQty(Number(override.value.qty), item.unit), r: override.reason || "" })}
                 </span>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setQty(item.id, null)}>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => removeAdjustment(pid, "qty_override", item.id))}>
                   {t("Restore printed value")}
                 </button>
               </>
+            ) : count ? (
+              <>
+                <span className="small">{t("Counted {n} times: {r}", { n: count.value.count, r: count.reason || "" })}</span>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => removeAdjustment(pid, "count", item.id))}>
+                  {t("Count once")}
+                </button>
+              </>
             ) : (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setDraft(String(eff.value));
-                  setEditing(true);
-                }}
-              >
-                {t("Override quantity")}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setDraft(String(eff.value));
+                    setReason("");
+                    setEditing("qty");
+                  }}
+                >
+                  {t("Override quantity")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setDraft(String(Math.max(2, sheets.length)));
+                    setReason(sheets.length > 1 ? t("Counted each of {n} sheets separately", { n: sheets.length }) : "");
+                    setEditing("count");
+                  }}
+                >
+                  {sheets.length > 1 ? t("Count each sheet separately") : t("Set number of elements")}
+                </button>
+              </>
             )}
           </div>
         )}
+        {error ? <p className="bad-text small">{error}</p> : null}
       </div>
     </article>
   );

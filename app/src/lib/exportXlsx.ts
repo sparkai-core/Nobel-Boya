@@ -1,7 +1,15 @@
 import { buildingById, data, docByCode, sectionById, sheetById } from "../data";
 import type { Boq } from "./boq";
+import type { Adjustment } from "./estimate";
 import { unitLabel } from "./format";
 import { METHOD_LABEL } from "../components/ui";
+
+export type ExportOptions = {
+  /** Saved changes, listed with their reasons on the "Changes" sheet. */
+  adjustments?: Adjustment[];
+  /** Set when exporting an issued version: printed on the summary and in the file name. */
+  version?: { number: number; label: string; created_at: string; by?: string | null };
+};
 
 const INK = "FF1E2227";
 const STAMP = "FF2D4A9A";
@@ -9,7 +17,7 @@ const BAND = "FFEFEFEB";
 const SECTION = "FFF7F7F4";
 const MONEY = "#,##0.00";
 
-export async function exportWorkbook(boq: Boq, fixes: Record<string, boolean>) {
+export async function exportWorkbook(boq: Boq, fixes: Record<string, boolean>, opts: ExportOptions = {}) {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   wb.creator = "Nobel BOQ";
@@ -41,6 +49,10 @@ export async function exportWorkbook(boq: Boq, fixes: Record<string, boolean>) {
   sum.getCell("A3").value = `Client: ${data.project.client}. Designer: ${data.project.designer}. Working design issued ${data.project.issued}.`;
   sum.getCell("A4").value = `Quantities read from ${(data.documents || []).length} drawing file(s); each line cites its sheet. Rates come from the project rate library.`;
   sum.getCell("A4").font = { ...font, italic: true, color: { argb: "FF6A6E74" } };
+  if (opts.version) {
+    sum.getCell("A5").value = `Issued version ${opts.version.number}: ${opts.version.label}, ${opts.version.created_at.slice(0, 10)}${opts.version.by ? `, by ${opts.version.by}` : ""}.`;
+    sum.getCell("A5").font = { ...font, bold: true };
+  }
   sum.getRow(6).values = ["Code", "Structure (AZ)", "Structure (EN)", "Amount, AZN"];
   header(sum, 6);
   let r = 7;
@@ -49,10 +61,21 @@ export async function exportWorkbook(boq: Boq, fixes: Record<string, boolean>) {
     sum.getCell(`D${r}`).numFmt = MONEY;
     r++;
   }
+  if (boq.manual.lines.length) {
+    sum.getRow(r).values = ["M", "Əl ilə daxil edilmiş sətirlər", "Manual lines (not read from the drawings)", boq.manual.total];
+    sum.getCell(`D${r}`).numFmt = MONEY;
+    r++;
+  }
   r++;
   for (const c of boq.chain) {
-    sum.getRow(r).values = ["", c.rate != null ? `${c.label} ${(c.rate * 100).toFixed(1)}%` : c.label, "", c.amount];
+    const label = c.rate != null ? `${c.label} ${Number((c.rate * 100).toFixed(4))}%${c.baseKind === "works" ? " of works" : ""}` : c.label;
+    sum.getRow(r).values = ["", label, "", c.amount];
     sum.getCell(`D${r}`).numFmt = MONEY;
+    r++;
+  }
+  if (boq.unpriced) {
+    sum.getRow(r).values = ["", `${boq.unpriced} line(s) have no rate and add nothing to the total.`, "", ""];
+    sum.getRow(r).font = { ...font, italic: true, color: { argb: "FFB42318" } };
     r++;
   }
   sum.getRow(r).values = ["", "Total including VAT", "", boq.total];
@@ -95,13 +118,13 @@ export async function exportWorkbook(boq: Boq, fixes: Record<string, boolean>) {
         const sheets = [...new Set(l.items.flatMap((i) => i.src.map((x) => x.sheet)))].join(", ");
         const note = [
           l.items.map((i) => i.formula).filter(Boolean).join("; "),
-          l.adjusted === "fix" ? "Corrected after check" : l.adjusted === "override" ? "Quantity overridden" : "",
+          l.adjusted === "fix" ? "Corrected after check" : l.adjusted === "override" ? "Quantity overridden" : l.adjusted === "count" ? `Counted ${l.count} times` : "",
           l.checks.filter((c) => c.severity !== "ok").map((c) => `${c.id}: ${c.title}`).join("; "),
         ]
           .filter(Boolean)
           .join(". ");
         const lr = bill.getRow(row);
-        lr.values = [l.code, l.az, l.en, unitLabel(l.unit, "az"), l.qty, l.rate, { formula: `E${row}*F${row}`, result: l.amount }, METHOD_LABEL[l.method], sheets, note];
+        lr.values = [l.code, l.az, l.en, unitLabel(l.unit, "az"), l.qty, l.rate, { formula: `ROUND(E${row}*F${row},2)`, result: l.amount }, METHOD_LABEL[l.method], sheets, note];
         lr.font = font;
         lr.alignment = { vertical: "top", wrapText: true };
         bill.getCell(`E${row}`).numFmt = l.unit === "ədəd" || l.unit === "dəst" || l.unit === "komp" ? "#,##0" : MONEY;
@@ -116,6 +139,25 @@ export async function exportWorkbook(boq: Boq, fixes: Record<string, boolean>) {
   bill.getRow(row + 1).values = ["", "Measured works", "", "", "", "", boq.works];
   bill.getRow(row + 1).font = { ...font, bold: true };
   bill.getCell(`G${row + 1}`).numFmt = MONEY;
+  row += 3;
+  if (boq.manual.lines.length) {
+    const mr = bill.getRow(row);
+    mr.values = ["M", "Əl ilə daxil edilmiş sətirlər", "Manual lines (not read from the drawings)", "", "", "", boq.manual.total];
+    mr.font = { ...font, bold: true };
+    mr.fill = { type: "pattern", pattern: "solid", fgColor: { argb: BAND } };
+    bill.getCell(`G${row}`).numFmt = MONEY;
+    row++;
+    for (const l of boq.manual.lines) {
+      const lr = bill.getRow(row);
+      lr.values = [l.code, l.az, l.en, unitLabel(l.unit, "az"), l.qty, l.rate, { formula: `ROUND(E${row}*F${row},2)`, result: l.amount }, METHOD_LABEL.manual, "", l.reason ?? ""];
+      lr.font = font;
+      lr.alignment = { vertical: "top", wrapText: true };
+      bill.getCell(`E${row}`).numFmt = MONEY;
+      bill.getCell(`F${row}`).numFmt = MONEY;
+      bill.getCell(`G${row}`).numFmt = MONEY;
+      row++;
+    }
+  }
 
   // Takeoff with sources
   const tk = wb.addWorksheet("Takeoff and sources", { views: [{ state: "frozen", ySplit: 1 }] });
@@ -210,23 +252,44 @@ export async function exportWorkbook(boq: Boq, fixes: Record<string, boolean>) {
   header(gp, 1);
   for (const g of data.gaps) gp.addRow([g.en, g.az, g.detail]).font = font;
 
+  // Changes made in the app, with their reasons
+  const changes = (opts.adjustments || []).filter((a) => a.kind !== "manual_line");
+  if (changes.length) {
+    const ch = wb.addWorksheet("Changes", { views: [{ state: "frozen", ySplit: 1 }] });
+    ch.columns = [
+      { header: "Change", width: 22 },
+      { header: "Item or check", width: 18 },
+      { header: "Bill line", width: 10 },
+      { header: "Value", width: 16 },
+      { header: "Reason", width: 70 },
+      { header: "Saved", width: 20 },
+    ];
+    header(ch, 1);
+    const kindLabel = { qty_override: "Quantity override", count: "Number of elements", fix_accepted: "Correction from a check", manual_line: "Manual line" };
+    for (const a of changes) {
+      const value = a.kind === "qty_override" ? a.value.qty : a.kind === "count" ? `x ${a.value.count}` : "";
+      const line = a.kind === "fix_accepted" ? "" : boq.lineByItem.get(a.target)?.code ?? "";
+      ch.addRow([kindLabel[a.kind], a.target, line, value, a.reason ?? "", (a.updated_at ?? "").replace("T", " ").slice(0, 16)]).font = font;
+    }
+  }
+
   const buf = await wb.xlsx.writeBuffer();
   const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = exportFileName();
+  a.download = exportFileName(opts.version?.number);
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
-/** "<project name>-BOQ.xlsx", with characters that are not allowed in file names removed. */
-export function exportFileName(): string {
+/** "<project name>-BOQ.xlsx" (or "-BOQ-v2.xlsx" for an issued version), without characters that are not allowed in file names. */
+export function exportFileName(version?: number): string {
   const name = (data.project?.nameEn || data.project?.name || "Project")
     .replace(/[\\/:*?"<>|]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 80);
-  return `${name || "Project"}-BOQ.xlsx`;
+  return `${name || "Project"}-BOQ${version ? `-v${version}` : ""}.xlsx`;
 }

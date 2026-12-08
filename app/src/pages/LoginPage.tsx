@@ -1,12 +1,12 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { Building3D } from "../components/Building3D";
 import { Logo } from "../components/ui";
 import { useApp } from "../lib/store";
-import { login, register } from "../lib/api";
+import { fetchConfig, login, register, SERVER_REQUIRED } from "../lib/api";
 import { useT } from "../lib/i18n";
 
-const DEMO_EMAIL = "demo@nobel.az";
+const DEMO_EMAIL = SERVER_REQUIRED ? "" : "demo@nobel.az";
 
 export function LoginPage() {
   const t = useT();
@@ -17,14 +17,19 @@ export function LoginPage() {
   const [mode, setMode] = useState<"signin" | "register">("signin");
   const [email, setEmail] = useState(DEMO_EMAIL);
   const [name, setName] = useState("");
-  const [password, setPassword] = useState("demo");
+  const [password, setPassword] = useState(SERVER_REQUIRED ? "" : "demo");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [allowSignup, setAllowSignup] = useState(!SERVER_REQUIRED);
+
+  useEffect(() => {
+    if (SERVER_REQUIRED) fetchConfig().then((c) => setAllowSignup(c.allow_signup));
+  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) {
-      setError(t("Enter an email address, for example demo@nobel.az."));
+      setError(t("Enter your email address."));
       return;
     }
     if (!password) {
@@ -98,13 +103,18 @@ export function LoginPage() {
           <button type="submit" className="btn btn-primary btn-lg" disabled={busy}>
             {busy ? t("Please wait…") : mode === "signin" ? t("Sign in") : t("Create account")}
           </button>
-          <button type="button" className="btn btn-ghost" onClick={switchMode}>
-            {mode === "signin" ? t("Create an account") : t("I already have an account")}
-          </button>
-          {mode === "signin" ? <p className="faint small">{t("Demo account: demo@nobel.az, password demo.")}</p> : null}
+          {allowSignup || mode === "register" ? (
+            <button type="button" className="btn btn-ghost" onClick={switchMode}>
+              {mode === "signin" ? t("Create an account") : t("I already have an account")}
+            </button>
+          ) : null}
+          {mode === "signin" && !SERVER_REQUIRED ? <p className="faint small">{t("Demo account: demo@nobel.az, password demo.")}</p> : null}
+          {mode === "signin" && SERVER_REQUIRED && !allowSignup ? (
+            <p className="faint small">{t("Accounts are created by the administrator. Ask them if you need access or a new password.")}</p>
+          ) : null}
         </form>
 
-        <p className="faint small login-foot">{t("Nobel BOQ demo")}</p>
+        <p className="faint small login-foot">{SERVER_REQUIRED ? "Nobel BOQ" : t("Nobel BOQ demo")}</p>
       </section>
 
       <section className="login-art" aria-hidden="true">

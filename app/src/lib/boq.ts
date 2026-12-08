@@ -1,7 +1,21 @@
 import { useMemo } from "react";
-import { data } from "../data";
+import { data, itemById } from "../data";
 import type { Check, Item, Method } from "../data/types";
-import { useApp, type Markups } from "./store";
+import { useApp } from "./store";
+import {
+  adjustmentMaps,
+  checksByItemMap,
+  computeEstimate,
+  effectiveQtyDec,
+  toNum,
+  type Adjustment,
+  type EstInput,
+  type EstLine,
+  type EstResult,
+  type MarkupRow,
+} from "./estimate";
+
+export type LineMethod = Method | "manual";
 
 export type Line = {
   id: string;
@@ -19,164 +33,113 @@ export type Line = {
   amount: number;
   items: Item[];
   method: Method;
-  adjusted: "override" | "fix" | null;
+  adjusted: "override" | "fix" | "count" | null;
+  count: number | null;
+  /** Sheets the quantity is printed on; more than one means identical lines were merged. */
+  sheets: string[];
   checks: Check[];
+  manual: boolean;
+  reason?: string;
 };
 
 export type SectionBlock = { id: string; code: string; az: string; en: string; lines: Line[]; total: number };
 export type BuildingBlock = { id: string; code: string; az: string; en: string; short: string; sections: SectionBlock[]; total: number };
 
-export type ChainStep = { key: string; label: string; rate: number | null; base: number; amount: number; running: number };
+export type ChainStep = { key: string; label: string; rate: number | null; baseKind?: string; base: number; amount: number; running: number };
 
 export type Boq = {
   buildings: BuildingBlock[];
   lines: Line[];
   lineByItem: Map<string, Line>;
+  /** Measured works: the lines read from the drawings. */
   works: number;
+  manual: { lines: Line[]; total: number };
+  /** Measured works plus manual lines, the base of the mark-ups. */
+  subtotal: number;
   chain: ChainStep[];
   total: number;
+  unpriced: number;
   methodValue: Record<Method, number>;
   methodCount: Record<Method, number>;
 };
 
-export const checksByItem = new Map<string, Check[]>();
-
 export function getChecksByItem(): Map<string, Check[]> {
-  const map = new Map<string, Check[]>();
-  for (const c of (data.checks || [])) {
-    for (const id of (c.items || [])) {
-      map.set(id, [...(map.get(id) ?? []), c]);
-    }
-  }
-  return map;
+  return checksByItemMap(data.checks || []) as Map<string, Check[]>;
 }
 
-export function effectiveQty(item: Item, qty: Record<string, { qty: number }>, fixes: Record<string, boolean>, checksMap?: Map<string, Check[]>) {
-  if (qty[item.id]) return { value: qty[item.id]!.qty, adjusted: "override" as const };
-  const map = checksMap ?? getChecksByItem();
-  for (const c of map.get(item.id) ?? []) {
-    if (c.fix && c.fix.item === item.id && fixes[c.id]) return { value: c.fix.qty, adjusted: "fix" as const };
-  }
-  return { value: item.qty, adjusted: null };
+/** Effective quantity of one drawing item under the saved adjustments. */
+export function effectiveQty(item: Item, adjustments: Adjustment[]) {
+  const e = effectiveQtyDec(item, adjustmentMaps(adjustments), checksByItemMap(data.checks || []));
+  return { value: toNum(e.value), adjusted: e.how };
 }
 
-export function buildBoq(rates: Record<string, number>, markups: Markups, qty: Record<string, { qty: number }>, fixes: Record<string, boolean>): Boq {
-  const buildings: BuildingBlock[] = [];
-  const lines: Line[] = [];
-  const lineByItem = new Map<string, Line>();
-  const methodValue: Record<Method, number> = { schedule: 0, image: 0, derived: 0 };
-  const methodCount: Record<Method, number> = { schedule: 0, image: 0, derived: 0 };
-
-  const currentChecksMap = getChecksByItem();
-  checksByItem.clear();
-  currentChecksMap.forEach((v, k) => checksByItem.set(k, v));
-
-  const sectionOrder = new Map((data.sections || []).map((s, i) => [s.id, i]));
-
-  (data.buildings || []).forEach((b) => {
-    const bItems = (data.items || []).filter((i) => i.building === b.id);
-    const bySection = new Map<string, Item[]>();
-    for (const it of bItems) bySection.set(it.section, [...(bySection.get(it.section) ?? []), it]);
-    const secIds = [...bySection.keys()].sort((a, z) => (sectionOrder.get(a) ?? 0) - (sectionOrder.get(z) ?? 0));
-    const bCode = String(buildings.length + 1);
-    const sections: SectionBlock[] = [];
-    secIds.forEach((sid, si) => {
-      const sec = (data.sections || []).find((s) => s.id === sid) || { id: sid, az: sid, en: sid };
-      const sCode = `${bCode}.${si + 1}`;
-      const groups: Item[][] = [];
-      const seen = new Map<string, Item[]>();
-      for (const it of bySection.get(sid)!) {
-        if (it.line) {
-          const g = seen.get(it.line);
-          if (g) g.push(it);
-          else {
-            const ng = [it];
-            seen.set(it.line, ng);
-            groups.push(ng);
-          }
-        } else groups.push([it]);
-      }
-      const secLines = groups.map((group, li) => {
-        const first = group[0]!;
-        const desc = (first.line && data.lineGroups?.[first.line])
-          ? data.lineGroups[first.line]!
-          : { az: first.az || first.en || "", en: first.en || first.az || "" };
-        let q = 0;
-        let printed = 0;
-        let adjusted: Line["adjusted"] = null;
-        for (const it of group) {
-          const e = effectiveQty(it, qty, fixes, currentChecksMap);
-          q += e.value;
-          printed += it.qty;
-          if (e.adjusted) adjusted = adjusted === "override" ? "override" : e.adjusted;
-        }
-        const rateKey = first.rate;
-        const sample = data.rates?.[rateKey]?.rate ?? 0;
-        const rate = rates[rateKey] ?? sample;
-        const methods = new Set(group.map((g) => g.method));
-        const method: Method = methods.size === 1 ? first.method : methods.has("image") ? "image" : "derived";
-        const line: Line = {
-          id: first.line ?? first.id,
-          code: `${sCode}.${li + 1}`,
-          building: b.id,
-          section: sid,
-          az: desc.az,
-          en: desc.en,
-          unit: first.unit,
-          qty: round(q, 3),
-          printedQty: round(printed, 3),
-          rateKey,
-          rate,
-          sampleRate: sample,
-          amount: round(q * rate, 2),
-          items: group,
-          method,
-          adjusted,
-          checks: [...new Set(group.flatMap((g) => currentChecksMap.get(g.id) ?? []))],
-        };
-        for (const it of group) lineByItem.set(it.id, line);
-        methodValue[method] += line.amount;
-        methodCount[method] += 1;
-        lines.push(line);
-        return line;
-      });
-      sections.push({ id: sid, code: sCode, az: sec.az, en: sec.en, lines: secLines, total: sum(secLines.map((l) => l.amount)) });
-    });
-    buildings.push({ id: b.id, code: bCode, az: b.az, en: b.en, short: b.short, sections, total: sum(sections.map((s) => s.total)) });
-  });
-
-  const works = sum(buildings.map((b) => b.total));
-  const chain: ChainStep[] = [];
-  let running = works;
-  chain.push({ key: "works", label: "Measured works", rate: null, base: works, amount: works, running });
-  const step = (key: string, label: string, r: number) => {
-    const amount = round(running * r, 2);
-    const base = running;
-    running = round(running + amount, 2);
-    chain.push({ key, label, rate: r, base, amount, running });
+export function estimateInput(): EstInput {
+  return {
+    buildings: data.buildings || [],
+    sections: data.sections || [],
+    items: data.items || [],
+    rates: (data.rates || {}) as EstInput["rates"],
+    checks: (data.checks || []) as EstInput["checks"],
+    lineGroups: data.lineGroups || {},
   };
-  step("overheads", "Overheads", markups.overheads);
-  step("profit", "Profit", markups.profit);
-  step("contingency", "Contingency", markups.contingency);
-  step("vat", "VAT", markups.vat);
+}
 
-  return { buildings, lines, lineByItem, works, chain, total: running, methodValue, methodCount };
+/** Turn a calculation result (from this browser or a saved version) into the bill shown on the pages. */
+export function toBoq(res: EstResult): Boq {
+  const checkById = new Map((data.checks || []).map((c) => [c.id, c]));
+  const lineByItem = new Map<string, Line>();
+  const conv = (l: EstLine): Line => {
+    const line: Line = {
+      ...l,
+      items: l.itemIds.map((id) => itemById.get(id)).filter(Boolean) as Item[],
+      checks: l.checkIds.map((id) => checkById.get(id)).filter(Boolean) as Check[],
+      method: l.method as Method,
+    };
+    for (const id of l.itemIds) lineByItem.set(id, line);
+    return line;
+  };
+  const byId = new Map<string, Line>();
+  const lines = res.lines.map((l) => {
+    const c = conv(l);
+    byId.set(c.id + "@" + c.code, c);
+    return c;
+  });
+  const buildings: BuildingBlock[] = res.buildings.map((b) => ({
+    ...b,
+    sections: b.sections.map((s) => ({ ...s, lines: s.lines.map((l) => byId.get(l.id + "@" + l.code) ?? conv(l)) })),
+  }));
+  const manualLines = res.manual.lines.map(conv);
+  return {
+    buildings,
+    lines,
+    lineByItem,
+    works: res.works,
+    manual: { lines: manualLines, total: res.manual.total },
+    subtotal: res.subtotal,
+    chain: res.chain,
+    total: res.total,
+    unpriced: res.unpriced,
+    methodValue: res.methodValue as Record<Method, number>,
+    methodCount: res.methodCount as Record<Method, number>,
+  };
+}
+
+export function buildBoq(rates: Record<string, number>, markups: MarkupRow[], adjustments: Adjustment[]): Boq {
+  return toBoq(computeEstimate(estimateInput(), adjustments, markups, rates));
 }
 
 export function useBoq() {
   const rates = useApp((s) => s.rates);
-  const markups = useApp((s) => s.markups);
-  const qty = useApp((s) => s.qty);
-  const fixes = useApp((s) => s.fixes);
+  const adjustments = useApp((s) => s.estimate.adjustments);
+  const markups = useApp((s) => s.estimate.markups);
   const projectRev = useApp((s) => s.projectRev);
-  return useMemo(() => buildBoq(rates, markups, qty, fixes), [rates, markups, qty, fixes, projectRev]);
+  return useMemo(() => buildBoq(rates, markups, adjustments), [rates, markups, adjustments, projectRev]);
 }
 
-function sum(v: number[]) {
-  return round(v.reduce((a, b) => a + b, 0), 2);
-}
-
-function round(v: number, d: number) {
-  const f = 10 ** d;
-  return Math.round(v * f) / f;
+/** The server's total for the saved inputs, when the browser's own calculation disagrees with it. */
+export function useServerMismatch(boq: Boq): number | null {
+  const totals = useApp((s) => s.estimate.serverTotals);
+  const rates = useApp((s) => s.rates);
+  if (!totals || Object.keys(rates).length) return null;
+  return Math.abs(totals.total - boq.total) >= 0.005 ? totals.total : null;
 }

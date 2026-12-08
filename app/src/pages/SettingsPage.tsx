@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { Download, LogOut, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 import { P } from "../data";
 import { useT } from "../lib/i18n";
-import { DEFAULT_MARKUPS, useApp } from "../lib/store";
+import { useApp } from "../lib/store";
+import { isDemoWithoutServer } from "../lib/api";
 import { PageHead } from "../components/Shell";
 import { useOps } from "../ops/store";
 import { usePlanExtras } from "../ops/ext/planning-p2";
@@ -17,22 +18,11 @@ export function SettingsPage() {
   const setLang = useApp((s) => s.setLang);
   const user = useApp((s) => s.user);
   const signOut = useApp((s) => s.signOut);
-  const rates = useApp((s) => s.rates);
-  const qty = useApp((s) => s.qty);
-  const fixes = useApp((s) => s.fixes);
-  const markups = useApp((s) => s.markups);
-  const [done, setDone] = useState(false);
-
-  const nRates = Object.keys(rates).length;
-  const nQty = Object.keys(qty).length;
-  const nFix = Object.values(fixes).filter(Boolean).length;
-  const markupEdited = (Object.keys(markups) as (keyof typeof markups)[]).some((k) => markups[k] !== DEFAULT_MARKUPS[k]);
-  const anything = nRates + nQty + nFix > 0 || markupEdited;
-
-  const reset = () => {
-    useApp.setState({ rates: {}, qty: {}, fixes: {}, markups: DEFAULT_MARKUPS });
-    setDone(true);
-  };
+  const adjustments = useApp((s) => s.estimate.adjustments);
+  const markupsCustom = useApp((s) => s.estimate.markupsCustom);
+  const projectTitle = useApp((s) => s.activeProjectTitle);
+  const demo = isDemoWithoutServer();
+  const n = (kind: string) => adjustments.filter((a) => a.kind === kind).length;
 
   return (
     <div className="page settings">
@@ -83,13 +73,22 @@ export function SettingsPage() {
         </header>
         <div className="settings-row">
           <div>
-            <p className="muted small">{t("Rates, mark-ups, quantity overrides and applied corrections are saved in this browser.")}</p>
-            <p className="small num-inline">{t("{r} edited rates, {q} quantity overrides, {f} corrections", { r: nRates, q: nQty, f: nFix })}</p>
-            {done ? <p className="ok-text small">{t("Edits were reset.")}</p> : null}
+            <p className="muted small">
+              {demo
+                ? t("This is the demo without a server: edits are kept in this browser only.")
+                : t("Rates, mark-ups, quantity changes, corrections and manual lines are saved to the project on the server, with who made each change and why. They are the same in every browser you sign in from.")}
+            </p>
+            <p className="small num-inline">
+              {projectTitle ? `${projectTitle}: ` : ""}
+              {t("{q} quantity overrides, {c} counts, {f} corrections, {m} manual lines, {k} mark-ups", {
+                q: n("qty_override"),
+                c: n("count"),
+                f: n("fix_accepted"),
+                m: n("manual_line"),
+                k: markupsCustom ? t("custom") : t("default"),
+              })}
+            </p>
           </div>
-          <button type="button" className="btn btn-ghost" onClick={reset} disabled={!anything}>
-            <RotateCcw size={15} /> {t("Reset all edits")}
-          </button>
         </div>
         <div className="settings-row">
           <p className="muted small">{t("Plays the generation sequence and opens the project.")}</p>

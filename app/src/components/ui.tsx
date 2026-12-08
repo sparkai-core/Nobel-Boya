@@ -8,24 +8,28 @@ export const METHOD_LABEL: Record<Method, string> = {
   schedule: "Printed schedule",
   image: "Read from image",
   derived: "Derived",
+  manual: "Manual line",
 };
 
 export const METHOD_HINT: Record<Method, string> = {
   schedule: "The number is printed in a schedule on a sheet with a text layer and was located there automatically.",
   image: "The sheet is flattened. The number was read from the drawing at high zoom and its position marked by hand.",
   derived: "Calculated from printed values. The formula and every input are listed.",
+  manual: "Entered by hand, with the reason recorded. Not read from the drawings.",
 };
 
 const METHOD_LABEL_AZ: Record<Method, string> = {
   schedule: "Çap olunmuş cədvəl",
   image: "Təsvirdən oxunub",
   derived: "Hesablanıb",
+  manual: "Əl ilə daxil edilib",
 };
 
 const METHOD_HINT_AZ: Record<Method, string> = {
   schedule: "Rəqəm mətn qatı olan vərəqdəki cədvəldə çap olunub və orada avtomatik tapılıb.",
   image: "Vərəq təsvir kimidir. Rəqəm cizgidən böyüdülərək oxunub, yeri əl ilə işarələnib.",
   derived: "Çap olunmuş dəyərlərdən hesablanıb. Düstur və bütün daxil olan dəyərlər göstərilir.",
+  manual: "Əl ilə daxil edilib, səbəbi qeyd olunub. Cizgilərdən oxunmayıb.",
 };
 
 export function methodLabel(m: Method, lang: Lang) {

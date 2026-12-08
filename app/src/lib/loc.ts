@@ -12,7 +12,17 @@ export const buildingName = (id: string, lang: Lang) => {
 };
 export const disciplineName = (d: string, lang: Lang) => (lang === "az" ? DISCIPLINE_AZ[d] : DISCIPLINES[d]) ?? d;
 export const sheetTitle = (s: Sheet, lang: Lang) => (lang === "az" ? s.title : s.titleEn);
-export const chainLabel = (key: string, label: string, lang: Lang) => (lang === "az" ? (CHAIN_AZ[key] ?? label) : label);
+const CHAIN_EN: Record<string, string> = {
+  works: "Measured works",
+  manual: "Manual lines",
+  overheads: "Overheads",
+  profit: "Profit",
+  contingency: "Contingency",
+  vat: "VAT",
+};
+/** A renamed mark-up keeps the name the user gave it in both languages. */
+export const chainLabel = (key: string, label: string, lang: Lang) =>
+  lang === "az" && CHAIN_AZ[key] && (!label || label === CHAIN_EN[key]) ? CHAIN_AZ[key]! : label;
 export const checkTitle = (c: Check, lang: Lang) => (lang === "az" ? (CHECK_AZ[c.id]?.title ?? c.title) : c.title);
 export const checkDetail = (c: Check, lang: Lang) => (lang === "az" ? (CHECK_AZ[c.id]?.detail ?? c.detail) : c.detail);
 export const checkFix = (c: Check, lang: Lang) => (lang === "az" ? (CHECK_AZ[c.id]?.fix ?? c.fix?.label ?? "") : (c.fix?.label ?? ""));

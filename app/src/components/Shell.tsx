@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { ChevronDown, ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogOut, Menu, Search, Settings, X } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogOut, Menu, Search, Settings, X } from "lucide-react";
 import { data } from "../data";
-import { useBoq } from "../lib/boq";
+import { useBoq, useServerMismatch } from "../lib/boq";
 import { fmtMoney } from "../lib/format";
 import { useT } from "../lib/i18n";
 import { projectName } from "../lib/loc";
 import { useApp } from "../lib/store";
+import { SERVER_REQUIRED } from "../lib/api";
 import { MODULES } from "../ops/nav";
 import { useOps } from "../ops/store";
 import { TODAY } from "../ops/dates";
@@ -16,6 +17,8 @@ import { CommandPalette, NotificationBell, openPalette, Toaster } from "./kit";
 
 export function Shell() {
   const boq = useBoq();
+  const serverTotal = useServerMismatch(boq);
+  const isAdmin = useApp((s) => s.isAdmin);
   const t = useT();
   const lang = useApp((s) => s.lang);
   const setLang = useApp((s) => s.setLang);
@@ -36,7 +39,8 @@ export function Shell() {
       navigate("/login", { replace: true });
     }
   }, [token, tokenExpires, navigate, signOut]);
-  const inProject = Boolean(activeProjectId || generated);
+  const datasetProjectId = useApp((s) => s.datasetProjectId);
+  const inProject = SERVER_REQUIRED ? Boolean(activeProjectId && datasetProjectId === activeProjectId) : Boolean(activeProjectId || generated);
   const mod = MODULES.find((m) => m.key !== "estimate" && m.match(pathname)) ?? MODULES[0]!;
 
   const approvals = useOps((s) => s.approvals.filter((a) => a.status === "PENDING").length);
@@ -167,6 +171,12 @@ export function Shell() {
               <FolderKanban size={17} strokeWidth={1.8} />
               <span>{t("Projects")}</span>
             </NavLink>
+            {isAdmin ? (
+              <NavLink to="/admin" title={t("Usage of every account")} className={link}>
+                <BarChart3 size={17} strokeWidth={1.8} />
+                <span>{t("Admin")}</span>
+              </NavLink>
+            ) : null}
             <NotificationBell />
           </nav>
 
@@ -225,8 +235,8 @@ export function Shell() {
               {mod.key === "estimate" ? (
                 <div className="rail-total">
                   <span className="muted small">{t("Bill total incl. VAT")}</span>
-                  <strong className="num">{fmtMoney(boq.total)}</strong>
-                  <span className="muted small">{t("{c}, sample rates", { c: data.project?.currency || "AZN" })}</span>
+                  <strong className="num">{fmtMoney(serverTotal ?? boq.total)}</strong>
+                  <span className="muted small">{t("{c}, project rates", { c: data.project?.currency || "AZN" })}</span>
                 </div>
               ) : null}
             </>

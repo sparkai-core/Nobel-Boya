@@ -9,17 +9,19 @@ import { buildingName, chainLabel, checkTitle, gapDetail, gapName, projectName, 
 import { methodLabel, SeverityTag } from "../components/ui";
 import { useT } from "../lib/i18n";
 
-const METHODS: Method[] = ["schedule", "derived", "image"];
-const METHOD_COLOR: Record<Method, string> = { schedule: "#2b0266", derived: "#9b87d6", image: "#c98a1b" };
+const METHOD_COLOR: Record<Method, string> = { schedule: "#2b0266", derived: "#9b87d6", image: "#c98a1b", manual: "#6e6e78" };
 
 export function OverviewPage() {
   const t = useT();
   const boq = useBoq();
   const navigate = useNavigate();
-  const fixes = useApp((s) => s.fixes);
+  const adjustments = useApp((s) => s.estimate.adjustments);
+  const fixes = Object.fromEntries(adjustments.filter((a) => a.kind === "fix_accepted").map((a) => [a.target, true])) as Record<string, boolean>;
   const lang = useApp((s) => s.lang);
-  const works = boq.works || 1;
-  const markups = boq.total - boq.works;
+  const METHODS: Method[] = boq.manual.lines.length ? ["schedule", "derived", "image", "manual"] : ["schedule", "derived", "image"];
+  // shares of the works subtotal (measured works plus manual lines)
+  const works = boq.subtotal || 1;
+  const markups = Math.round((boq.total - boq.subtotal) * 100) / 100;
   const sheetsUsed = new Set((data.items || []).flatMap((i) => (i.src || []).map((s) => s.sheet))).size;
 
   const trades = new Map<string, { az: string; en: string; total: number; lines: number }>();
@@ -122,7 +124,8 @@ export function OverviewPage() {
                   <td />
                   <td>
                     {chainLabel(c.key, c.label, lang)}
-                    {c.rate != null ? <span className="muted"> {pct(c.rate, 0)}</span> : null}
+                    {c.rate != null ? <span className="muted"> {pct(c.rate, (c.rate * 100) % 1 ? 2 : 0)}</span> : null}
+                    {c.baseKind === "works" ? <span className="muted"> {t("of works")}</span> : null}
                   </td>
                   <td />
                   <td className="num">{fmtMoney(c.amount)}</td>
