@@ -1482,7 +1482,8 @@ def _slug(s: str, n: int = 40) -> str:
     return t[:n] or "item"
 
 
-def build_items(all_found: List[Found], rates: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Found]]:
+def build_items(all_found: List[Found], rates: Dict[str, Any], id_prefix: str = "",
+                building: str = "B1") -> Tuple[List[Dict[str, Any]], Dict[str, Found]]:
     items: List[Dict[str, Any]] = []
     by_id: Dict[str, Found] = {}
     seen: Dict[Tuple[str, str, float], Dict[str, Any]] = {}
@@ -1551,10 +1552,10 @@ def build_items(all_found: List[Found], rates: Dict[str, Any]) -> Tuple[List[Dic
             key = f"auto_{_slug(f.unit, 4)}_{_slug(label)}"
             rates.setdefault(key, {"unit": f.unit, "rate": 0.0, "en": label, "az": label,
                                    "group": SECTION_NAME.get(section, "Other works"), "auto": True})
-        item_id = f"it-{n:04d}"
+        item_id = f"{id_prefix}it-{n:04d}"
         item = {
             "id": item_id,
-            "building": "B1",
+            "building": building,
             "section": section,
             "az": az,
             "en": en,
@@ -1566,6 +1567,7 @@ def build_items(all_found: List[Found], rates: Dict[str, Any]) -> Tuple[List[Dic
             "formula": f.formula,
             "note": f.note,
             "line": None,
+            "dk": [dedupe_key[0], dedupe_key[1], dedupe_key[2], dedupe_key[3]],
         }
         items.append(item)
         seen[dedupe_key] = item
@@ -1573,25 +1575,34 @@ def build_items(all_found: List[Found], rates: Dict[str, Any]) -> Tuple[List[Dic
     return items, by_id
 
 
-def process_uploaded_drawing_package(
-    pdf_bytes: bytes,
+def doc_code_for(filename: str, taken: Sequence[str] = ()) -> str:
+    """Short document code from the file name, unique among `taken` (sheet ids are "<code>-<page>")."""
+    base = re.sub(r"[^A-Za-z0-9]", "", Path(filename).stem)[:8].upper() or "DOC"
+    code, n = base, 2
+    used = {t.upper() for t in taken}
+    while code in used:
+        code = f"{base[:6]}{n}"
+        n += 1
+    return code
+
+
+def read_document(
+    source: Any,
     filename: str,
-    project_title: str,
-    client: str = "Client",
-    designer: str = "Engineering Office",
-    place: str = "Project Location",
-    custom_rates: Optional[Dict[str, Any]] = None,
+    code: str,
+    building: str = "B1",
     asset_dir: Optional[str] = None,
     progress=None,
+    discipline: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Read a drawing package and return the project dataset.
+    """Read one drawing PDF (a path or bytes) into sheets, items and checks.
 
-    `asset_dir` is a folder name under SHEETS_DIR, unique per project, where the sheet
-    images are written. Sheets reference their image as "<asset_dir>/<sheet id>".
+    Item ids are "<code>-it-0001" and check ids "<code>-C01", so they stay the same when other
+    files are added to the project. `progress(done, total)` is called after every page and may
+    raise to cancel. Sheet images go to SHEETS_DIR/<asset_dir>/.
     """
-    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(str(source)) if isinstance(source, (str, Path)) else pymupdf.open(stream=source, filetype="pdf")
     try:
-        code = re.sub(r"[^A-Za-z0-9]", "", Path(filename).stem)[:8].upper() or "DOC"
         out_dir = SHEETS_DIR / asset_dir if asset_dir else SHEETS_DIR
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1614,7 +1625,7 @@ def process_uploaded_drawing_package(
                 "h": round(page.rect.height, 1),
                 "title": meta["title"],
                 "titleEn": meta["title"],
-                "building": "B1",
+                "building": building,
                 "discipline": meta["discipline"],
                 "no": str(i + 1),
                 **({"img": f"{asset_dir}/{sheet_id}"} if asset_dir else {}),
@@ -1631,7 +1642,8 @@ def process_uploaded_drawing_package(
                 progress(i + 1, total)
 
         rates = get_default_rates()
-        items, found_by_id = build_items(all_found, rates)
+        library_keys = set(rates)
+        items, found_by_id = build_items(all_found, rates, id_prefix=f"{code}-", building=building)
         item_of_found = {id(f): iid for iid, f in found_by_id.items()}
 
         checks: List[Dict[str, Any]] = []
@@ -1667,62 +1679,143 @@ def process_uploaded_drawing_package(
                 "sources": [{"sheet": sid, "box": box, "quote": heading, "value": None, "how": "text", "role": None}],
                 "items": [],
             })
-        unpriced = [i for i in items if float(rates.get(i["rate"], {}).get("rate", 0) or 0) == 0]
-        if unpriced:
-            checks.append({
-                "kind": "missing", "severity": "info",
-                "title": f"{len(unpriced)} line(s) have no rate yet",
-                "detail": "These quantities were read from the drawings but match no rate in the library. Upload a rate schedule or enter the rates on the Rates page.",
-                "sources": unpriced[0]["src"][:1], "items": [i["id"] for i in unpriced[:200]],
-            })
         for n, c in enumerate(checks, 1):
-            c["id"] = f"C-{n:02d}"
-            c.setdefault("building", "B1")
-
-        gaps = []
-        if not any(i["section"] in ("sub",) and "qazıntı" in _fold(i["az"]) for i in items):
-            gaps.append({"az": "Torpaq işləri", "en": "Earthworks",
-                         "detail": "No excavation or backfill quantity is printed on the drawings. Measure it from the foundation plan."})
-        if not items:
-            gaps.append({"az": "Kəmiyyət tapılmadı", "en": "No quantities found",
-                         "detail": "No schedule or quantity statement with a unit was found in this package. The drawings may be image-only, or the schedules may be in a separate file."})
+            c["id"] = f"{code}-C{n:02d}"
+            c["building"] = building
 
         return {
-            "project": {
-                "name": project_title,
-                "nameEn": project_title,
-                "place": place,
-                "placeEn": place,
-                "client": client,
-                "designer": designer,
-                "chiefEngineer": "",
-                "stage": "Working design",
-                "issued": datetime.now().strftime("%d.%m.%Y"),
-                "currency": "AZN",
-                "site": {"areaHa": 0, "footprint": 0, "greenery": 0},
-            },
-            "documents": [{
+            "document": {
                 "code": code,
                 "file": filename,
-                "az": project_title,
-                "en": project_title,
+                "az": Path(filename).stem,
+                "en": Path(filename).stem,
                 "date": datetime.now().strftime("%d.%m.%Y"),
                 "pages": len(sheets),
                 "text": True if not raster_only else ("partial" if len(raster_only) < len(sheets) else False),
                 "note": f"{len(sheets) - len(raster_only)} of {len(sheets)} sheets carry a text layer.",
-                "title": project_title,
-            }],
-            "buildings": [{"id": "B1", "az": project_title, "en": project_title, "short": project_title[:24]}],
-            "sections": SECTIONS,
+                "title": Path(filename).stem,
+                "building": building,
+                "discipline": discipline or "",
+            },
             "sheets": sheets,
             "items": items,
-            "lineGroups": {},
-            "rates": rates,
             "checks": checks,
-            "gaps": gaps,
+            "auto_rates": {k: v for k, v in rates.items() if k not in library_keys},
+            "image_only_sheets": len(raster_only),
         }
     finally:
         doc.close()
+
+
+def assemble_project(meta: Dict[str, Any], doc_results: Sequence[Dict[str, Any]], buildings: Sequence[Dict[str, Any]],
+                     base_rates: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Join the results of read_document into one project dataset.
+
+    A line printed identically on another sheet of the same building is kept once and cites
+    both sheets (role "repeat"); the bill can count each sheet separately. Lines of different
+    buildings are never merged. `base_rates` is the project's current rate library, so rates
+    the user has edited are kept when files are added.
+    """
+    rates: Dict[str, Any] = {k: dict(v) for k, v in (base_rates or get_default_rates()).items()}
+    items: List[Dict[str, Any]] = []
+    checks: List[Dict[str, Any]] = []
+    sheets: List[Dict[str, Any]] = []
+    documents: List[Dict[str, Any]] = []
+    seen: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+    library = get_default_rates()
+    for res in doc_results:
+        documents.append(res["document"])
+        sheets.extend(res["sheets"])
+        for k, v in (res.get("auto_rates") or {}).items():
+            rates.setdefault(k, dict(v))
+        remap: Dict[str, str] = {}
+        for it in res["items"]:
+            it = {**it, "src": list(it["src"])}
+            dk = it.get("dk")
+            key = (it["building"], *dk) if dk else None
+            if key is not None and key in seen and seen[key]["src"][0]["sheet"] != it["src"][0]["sheet"]:
+                seen[key]["src"].append({**it["src"][0], "role": "repeat"})
+                remap[it["id"]] = seen[key]["id"]
+                continue
+            if it["rate"] not in rates:
+                rates[it["rate"]] = dict(library.get(it["rate"]) or {"unit": it["unit"], "rate": 0.0, "en": it["en"], "group": "Other works", "auto": True})
+            items.append(it)
+            if key is not None:
+                seen[key] = it
+        for c in res["checks"]:
+            c = dict(c)
+            ids = []
+            for i in c.get("items", []):
+                j = remap.get(i, i)
+                if j not in ids:
+                    ids.append(j)
+            c["items"] = ids
+            if c.get("fix") and c["fix"].get("item") in remap:
+                c["fix"] = {**c["fix"], "item": remap[c["fix"]["item"]]}
+            checks.append(c)
+
+    unpriced = [i for i in items if float((rates.get(i["rate"]) or {}).get("rate", 0) or 0) == 0]
+    if unpriced:
+        checks.append({
+            "id": "P-C01", "kind": "missing", "severity": "info", "building": unpriced[0]["building"],
+            "title": f"{len(unpriced)} line(s) have no rate yet",
+            "detail": "These quantities were read from the drawings but match no rate in the library. Upload a rate schedule or enter the rates on the Rates page.",
+            "sources": unpriced[0]["src"][:1], "items": [i["id"] for i in unpriced[:200]],
+        })
+
+    gaps = []
+    if not any(i["section"] in ("sub",) and "qazıntı" in _fold(i["az"]) for i in items):
+        gaps.append({"az": "Torpaq işləri", "en": "Earthworks",
+                     "detail": "No excavation or backfill quantity is printed on the drawings. Measure it from the foundation plan."})
+    if not items:
+        gaps.append({"az": "Kəmiyyət tapılmadı", "en": "No quantities found",
+                     "detail": "No schedule or quantity statement with a unit was found in this package. The drawings may be image-only, or the schedules may be in a separate file."})
+
+    title = meta.get("title") or "Project"
+    place = meta.get("place") or ""
+    return {
+        "project": {
+            "name": title,
+            "nameEn": title,
+            "place": place,
+            "placeEn": place,
+            "client": meta.get("client") or "",
+            "designer": meta.get("designer") or "",
+            "chiefEngineer": "",
+            "stage": "Working design",
+            "issued": meta.get("issued") or datetime.now().strftime("%d.%m.%Y"),
+            "currency": "AZN",
+            "site": {"areaHa": 0, "footprint": 0, "greenery": 0},
+        },
+        "documents": documents,
+        "buildings": [dict(b) for b in buildings],
+        "sections": SECTIONS,
+        "sheets": sheets,
+        "items": items,
+        "lineGroups": {},
+        "rates": rates,
+        "checks": checks,
+        "gaps": gaps,
+    }
+
+
+def process_uploaded_drawing_package(
+    pdf_bytes: bytes,
+    filename: str,
+    project_title: str,
+    client: str = "Client",
+    designer: str = "Engineering Office",
+    place: str = "Project Location",
+    custom_rates: Optional[Dict[str, Any]] = None,
+    asset_dir: Optional[str] = None,
+    progress=None,
+) -> Dict[str, Any]:
+    """Read a single drawing PDF into a one-building project dataset."""
+    code = doc_code_for(filename)
+    res = read_document(pdf_bytes, filename, code, "B1", asset_dir, progress)
+    building = {"id": "B1", "az": project_title, "en": project_title, "short": project_title[:24]}
+    meta = {"title": project_title, "client": client, "designer": designer, "place": place}
+    return assemble_project(meta, [res], [building], custom_rates)
 
 
 if __name__ == "__main__":

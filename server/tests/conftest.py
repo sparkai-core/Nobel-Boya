@@ -7,6 +7,8 @@ from pathlib import Path
 _TMP = tempfile.mkdtemp(prefix="nobel-test-")
 os.environ["DATA_DIR"] = _TMP
 os.environ["SEED_DEMO"] = "1"
+os.environ["ALLOW_SIGNUP"] = "1"
+os.environ["ADMIN_EMAILS"] = "elmir@stormtakeoff.com"
 os.environ["OCR_DISABLED"] = "1"
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -56,3 +58,27 @@ def auth_headers(client, email="elmir@stormtakeoff.com", password="demo"):
     r = client.post("/api/auth/login", json={"email": email, "password": password})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def new_user(client, email, password="Correct-horse-9"):
+    """A fresh account with its own empty workspace."""
+    r = client.post("/api/auth/register", json={"email": email, "password": password})
+    if r.status_code == 409:
+        return auth_headers(client, email, password)
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def wait_job(client, headers, job_id, timeout=120):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        j = client.get(f"/api/jobs/{job_id}", headers=headers).json()
+        if j["status"] in ("done", "failed", "cancelled"):
+            return j
+        time.sleep(0.2)
+    raise AssertionError(f"job {job_id} did not finish: {j}")
+
+
+def sheet_url(project, sheet):
+    return f"/sheets/{sheet['img']}.webp?t={project['sheet_token']}"

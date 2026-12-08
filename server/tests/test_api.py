@@ -2,7 +2,7 @@
 import base64
 import json
 
-from conftest import auth_headers
+from conftest import auth_headers, new_user, sheet_url, wait_job
 from test_engine import CONSUMPTION, ENGLISH_SPEC
 
 
@@ -98,14 +98,19 @@ def test_create_project_end_to_end(client, pdf_factory):
                            "rates_file": ("rates.csv", rates), "boq_file": ("bill.csv", boq)})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["items_count"] == 10 and body["sheets_count"] == 2
-    assert body["comparison"]["matches"] >= 1 and body["comparison"]["not_in_drawings"] == 1
-    proj = client.get(f"/api/projects/{body['project_id']}", headers=h).json()["data"]
+    job = wait_job(client, h, body["job_id"])
+    assert job["status"] == "done", job
+    res = job["result"]
+    assert res["items_count"] == 10 and res["sheets_count"] == 2
+    assert res["comparison"]["matches"] >= 1 and res["comparison"]["not_in_drawings"] == 1
+    full = client.get(f"/api/projects/{body['project_id']}", headers=h).json()
+    proj = full["data"]
     cable = [i for i in proj["items"] if i["en"].startswith("Cable")][0]
     assert proj["rates"][cable["rate"]]["rate"] == 3.2  # matched to the unpriced line by description
     sheet = proj["sheets"][0]
-    img = client.get(f"/sheets/{sheet['img']}.webp")
+    img = client.get(sheet_url(full, sheet))
     assert img.status_code == 200 and img.content[:4] == b"RIFF"
+    assert client.get(f"/sheets/{sheet['img']}.webp").status_code == 404  # no link token
     # the bundled sample sheets are still served (no collision with an uploaded "AR.pdf")
     assert client.get("/sheets/AR-1.webp").status_code in (200, 404)
     cmp = client.get(f"/api/projects/{body['project_id']}/comparison", headers=h).json()
@@ -122,6 +127,9 @@ def test_upload_guards(client, pdf_factory):
                        files={"drawing_file": ("a.pdf", b"%PDF-1.7 broken")}).status_code == 400
     for path in ("/sheets/../tutulan.db", "/sheets/..%2F..%2Fserver%2Fdb.py", "/sheets/x/../../.secret_key"):
         assert client.get(path).status_code == 404
+    # a rejected upload leaves no half-made project behind
+    titles = [p["title"] for p in client.get("/api/projects", headers=h).json()["projects"]]
+    assert "x" not in titles
 
 
 def test_security_headers(client):

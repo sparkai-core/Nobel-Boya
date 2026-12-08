@@ -73,6 +73,36 @@ def verify_token(token: str) -> Optional[str]:
         return None
 
 
+SHEET_TOKEN_TTL_SECONDS = int(os.getenv("SHEET_TOKEN_TTL_MINUTES", "60")) * 60
+
+
+def issue_sheet_token(user_id: str, asset_dir: str) -> Tuple[str, int]:
+    """A short-lived link token for the sheet images of one project folder.
+
+    Image tags cannot send the bearer token, so image URLs carry this instead. It is signed
+    in its own domain ("sheet:"), so it can never be used as a session token.
+    """
+    exp = int(time.time()) + SHEET_TOKEN_TTL_SECONDS
+    payload = _b64(f"{user_id}|{asset_dir}|{exp}".encode("utf-8"))
+    sig = _b64(hmac.new(_SECRET, b"sheet:" + payload.encode("ascii"), hashlib.sha256).digest())
+    return f"{payload}.{sig}", exp
+
+
+def verify_sheet_token(token: str, asset_dir: str) -> Optional[str]:
+    """User id of a valid, unexpired token for `asset_dir`, else None."""
+    try:
+        payload, sig = (token or "").split(".", 1)
+        expect = _b64(hmac.new(_SECRET, b"sheet:" + payload.encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(expect, sig):
+            return None
+        uid, folder, exp = _unb64(payload).decode("utf-8").split("|", 2)
+        if folder != asset_dir or int(exp) < time.time():
+            return None
+        return uid or None
+    except (ValueError, UnicodeDecodeError, TypeError):
+        return None
+
+
 def validate_email(email: str) -> bool:
     return bool(EMAIL_RE.match(email or ""))
 
