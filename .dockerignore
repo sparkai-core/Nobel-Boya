@@ -8,6 +8,8 @@ dist
 .pytest_cache
 .venv
 venv
+.localdata
+.vscode
 
 # Local database, signing key and runtime sheet images: production keeps these on the Render disk
 server/*.db

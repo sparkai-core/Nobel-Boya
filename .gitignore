@@ -67,3 +67,6 @@ real_*.png
 .secret_key
 server/.secret_key
 app/public/sheets/*/
+
+# Local production-like run
+.localdata/

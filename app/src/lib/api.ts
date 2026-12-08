@@ -14,8 +14,9 @@ import { useApp, type ServerEstimate, type Session } from "./store";
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, "") || "";
 const API_BASE = API_URL ? `${API_URL}/api` : "/api";
 
-/** True when this build talks to a real server and must never fall back to the demo. */
-export const SERVER_REQUIRED = !!API_URL;
+/** True when this build talks to a real server and must never fall back to the demo.
+ * VITE_REQUIRE_SERVER=1 does the same for the copy served by the API itself (same origin, no URL). */
+export const SERVER_REQUIRED = !!API_URL || import.meta.env.VITE_REQUIRE_SERVER === "1";
 
 export const DEMO_EMAIL = "demo@nobel.az";
 export const DEMO_PASSWORD = "demo";

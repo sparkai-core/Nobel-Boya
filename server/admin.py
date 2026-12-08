@@ -1,14 +1,14 @@
 """Account administration and usage, run from the Render Shell (or locally).
 
-    python server/admin.py create-user --email boya@nobel.az --name "Boya" [--admin] [--password ...]
-    python server/admin.py reset-password --email boya@nobel.az [--password ...]
+    python server/admin.py create-user --email boya@nobel.az --name "Boya" [--admin] [--ask]
+    python server/admin.py reset-password --email boya@nobel.az [--ask]
     python server/admin.py disable-user --email someone@example.com
     python server/admin.py enable-user --email someone@example.com
     python server/admin.py make-admin --email you@example.com
     python server/admin.py list-users
     python server/admin.py usage [--days 30]
 
-When --password is left out, a strong password is generated and printed once.
+Without --ask (or --password), a strong password is generated and printed once.
 """
 from __future__ import annotations
 
@@ -41,7 +41,19 @@ import db  # noqa: E402
 from auth import password_problem, validate_email  # noqa: E402
 
 
-def _password(given: str | None) -> tuple[str, bool]:
+def _password(given: str | None, ask: bool = False) -> tuple[str, bool]:
+    if ask:
+        import getpass
+        while True:
+            pw = getpass.getpass("Password: ")
+            problem = password_problem(pw)
+            if problem:
+                print(problem)
+                continue
+            if getpass.getpass("Repeat password: ") != pw:
+                print("The two passwords differ. Try again.")
+                continue
+            return pw, False
     if given:
         problem = password_problem(given)
         if problem:
@@ -67,7 +79,7 @@ def cmd_create(a) -> None:
         sys.exit("That is not a valid email address.")
     if db.find_user_by_email(email):
         sys.exit("An account with this email already exists. Use reset-password to set a new password.")
-    pw, generated = _password(a.password)
+    pw, generated = _password(a.password, a.ask)
     name = (a.name or email.split("@")[0].replace(".", " ").title())[:80]
     db.create_user(email, pw, name, a.role, admin=a.admin)
     print(f"Created {email} ({name}){' as admin' if a.admin else ''}.")
@@ -78,7 +90,7 @@ def cmd_create(a) -> None:
 
 def cmd_reset(a) -> None:
     u = _user(a.email)
-    pw, generated = _password(a.password)
+    pw, generated = _password(a.password, a.ask)
     db.set_password(u["id"], pw)
     print(f"New password set for {u['email']}.")
     if generated:
@@ -126,10 +138,12 @@ def main(argv=None) -> None:
     c.add_argument("--name")
     c.add_argument("--role", default="Quantity Surveyor")
     c.add_argument("--password")
+    c.add_argument("--ask", action="store_true", help="type the password (hidden) instead of generating one")
     c.add_argument("--admin", action="store_true")
     r = sub.add_parser("reset-password")
     r.add_argument("--email", required=True)
     r.add_argument("--password")
+    r.add_argument("--ask", action="store_true", help="type the password (hidden) instead of generating one")
     for name in ("disable-user", "enable-user", "make-admin", "remove-admin"):
         sub.add_parser(name).add_argument("--email", required=True)
     sub.add_parser("list-users")

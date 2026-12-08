@@ -10,7 +10,9 @@ WORKDIR /app
 COPY app/package*.json ./
 RUN npm ci --include=dev
 COPY app/ ./
-# Same-origin API: no VITE_API_URL, the app calls /api on the server that serves it
+# Same-origin API: no VITE_API_URL, the app calls /api on the server that serves it, and never
+# falls back to the browser-only demo. The main web app is the Vercel build (VITE_API_URL set).
+ENV VITE_REQUIRE_SERVER=1
 RUN npm run build
 
 # ---------------------------------------------------------------- 2. server
