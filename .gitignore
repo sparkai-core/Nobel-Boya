@@ -19,6 +19,7 @@ __pycache__/
 .Python
 env/
 venv/
+.venv/
 ENV/
 .env
 .env.local
@@ -52,9 +53,7 @@ ehthumbs.db
 [Dd]esktop.ini
 
 # Editor & IDE Directories
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+.vscode/
 .idea/
 *.sublime-project
 *.sublime-workspace
