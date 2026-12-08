@@ -1,8 +1,14 @@
-"""SQLite storage. Every project query is scoped to the owning user's id.
+"""Storage. Every project query is scoped to the owning user's id.
 
-The schema is created and upgraded by numbered migrations (table schema_version), so a live
-database on the Render disk is upgraded in place on the next deploy.
+Two databases are supported with the same SQL:
+- Postgres (Supabase) when DATABASE_URL is set: a connection pool, writes serialised with a
+  transaction-scoped advisory lock so a read-modify-write cannot interleave with another one;
+- SQLite in DATA_DIR otherwise (local runs and tests), writes with BEGIN IMMEDIATE.
+
+Queries use "?" placeholders; they are rewritten for Postgres. The schema is created and upgraded
+by numbered migrations (table schema_version) on startup.
 """
+import atexit
 import hashlib
 import hmac
 import json
@@ -10,6 +16,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -24,6 +31,12 @@ DB_PATH = DATA_DIR / "tutulan.db"
 UPLOADS_DIR = DATA_DIR / "uploads"
 QOBU_JSON_PATH = Path(__file__).resolve().parents[1] / "app" / "src" / "data" / "qobu.json"
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+IS_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+# insertion order of rows: SQLite's rowid, a serial column in Postgres
+ORD = "seq" if IS_PG else "rowid"
+_WRITE_LOCK_KEY = 7310_2026
+
 PBKDF2_ITERATIONS = 310_000
 
 
@@ -36,8 +49,52 @@ def get_db():
     return conn
 
 
+class _PgConn:
+    """A psycopg connection that accepts the "?" placeholders used throughout this module."""
+
+    def __init__(self, conn):
+        self._c = conn
+
+    def execute(self, sql: str, params=()):
+        return self._c.execute(sql.replace("?", "%s"), params)
+
+
+_pool = None
+_pool_lock = threading.Lock()
+
+
+def _pg_pool():
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                from psycopg.rows import dict_row
+                from psycopg_pool import ConnectionPool
+                # prepare_threshold=None: no server-side prepared statements, which poolers in
+                # transaction mode do not support
+                _pool = ConnectionPool(DATABASE_URL, min_size=1, max_size=int(os.getenv("DB_POOL_SIZE", "8")),
+                                       kwargs={"row_factory": dict_row, "prepare_threshold": None},
+                                       timeout=30, open=True)
+    return _pool
+
+
+def close_pool() -> None:
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.close()
+            _pool = None
+
+
+atexit.register(close_pool)
+
+
 @contextmanager
 def connection():
+    if IS_PG:
+        with _pg_pool().connection() as c:
+            yield _PgConn(c)
+        return
     conn = get_db()
     try:
         yield conn
@@ -47,8 +104,14 @@ def connection():
 
 @contextmanager
 def write_tx():
-    """A write transaction that takes the database write lock up front (BEGIN IMMEDIATE),
+    """A write transaction that holds the database's write lock for its whole duration,
     so a read-modify-write cannot interleave with another one."""
+    if IS_PG:
+        with _pg_pool().connection() as c:
+            with c.transaction():
+                c.execute("SELECT pg_advisory_xact_lock(%s)", (_WRITE_LOCK_KEY,))
+                yield _PgConn(c)
+        return
     conn = get_db()
     conn.isolation_level = None
     try:
@@ -60,6 +123,15 @@ def write_tx():
         raise
     finally:
         conn.close()
+
+
+def ping() -> bool:
+    try:
+        with connection() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+    except Exception:
+        return False
 
 
 def _now() -> str:
@@ -299,29 +371,206 @@ def _m4_documents_and_jobs(conn):
 MIGRATIONS = [_m1_base, _m2_accounts_and_usage, _m3_estimate, _m4_documents_and_jobs]
 
 
+def _pg_m1_schema(conn):
+    """The whole schema for Postgres, equal to SQLite migrations 1 to 4. Tables whose row order
+    matters carry a serial `seq` column in place of SQLite's rowid."""
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'Quantity Surveyor',
+        created_at TEXT NOT NULL,
+        last_login_at TEXT,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        is_admin INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        code TEXT NOT NULL,
+        title TEXT NOT NULL,
+        title_en TEXT,
+        client TEXT,
+        designer TEXT,
+        issued TEXT,
+        place TEXT,
+        status TEXT NOT NULL DEFAULT 'ready',
+        data_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        asset_dir TEXT,
+        error TEXT
+    );
+    CREATE TABLE IF NOT EXISTS user_rates (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        rate_key TEXT NOT NULL,
+        group_name TEXT,
+        desc_az TEXT,
+        desc_en TEXT,
+        unit TEXT NOT NULL,
+        rate DOUBLE PRECISION NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS boq_comparisons (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        comparison_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS usage_events (
+        id BIGSERIAL PRIMARY KEY,
+        user_id TEXT,
+        kind TEXT NOT NULL,
+        project_id TEXT,
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS usage_daily (
+        user_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        requests INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, day)
+    );
+    CREATE TABLE IF NOT EXISTS adjustments (
+        id TEXT PRIMARY KEY,
+        seq BIGSERIAL,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        value_json TEXT NOT NULL DEFAULT '{}',
+        reason TEXT NOT NULL DEFAULT '',
+        user_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, kind, target)
+    );
+    CREATE TABLE IF NOT EXISTS adjustment_log (
+        id BIGSERIAL PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        action TEXT NOT NULL,
+        value_json TEXT NOT NULL DEFAULT '{}',
+        reason TEXT NOT NULL DEFAULT '',
+        user_id TEXT,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS markups (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        rate TEXT NOT NULL,
+        base TEXT NOT NULL DEFAULT 'running',
+        updated_at TEXT NOT NULL,
+        user_id TEXT,
+        PRIMARY KEY (project_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS estimate_versions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        number INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        total TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        user_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (project_id, number)
+    );
+    CREATE TABLE IF NOT EXISTS documents (
+        id TEXT PRIMARY KEY,
+        seq BIGSERIAL,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        code TEXT NOT NULL,
+        file TEXT NOT NULL,
+        building_id TEXT NOT NULL,
+        building_label TEXT NOT NULL,
+        discipline TEXT NOT NULL DEFAULT '',
+        pages INTEGER NOT NULL DEFAULT 0,
+        size BIGINT NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'queued',
+        error TEXT,
+        path TEXT NOT NULL,
+        result_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, code)
+    );
+    CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        seq BIGSERIAL,
+        project_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        total_pages INTEGER NOT NULL DEFAULT 0,
+        done_pages INTEGER NOT NULL DEFAULT 0,
+        current_file TEXT,
+        error TEXT,
+        warnings_json TEXT NOT NULL DEFAULT '[]',
+        params_json TEXT NOT NULL DEFAULT '{}',
+        upload_key TEXT,
+        cancel INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_cmp_project ON boq_comparisons(project_id, user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_usage_user ON usage_events(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_usage_time ON usage_events(created_at);
+    CREATE INDEX IF NOT EXISTS idx_adj_project ON adjustments(project_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_upload_key ON jobs(user_id, upload_key) WHERE upload_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_docs_project ON documents(project_id);
+    CREATE INDEX IF NOT EXISTS idx_projects_asset ON projects(asset_dir);
+    """)
+
+
+PG_MIGRATIONS = [_pg_m1_schema]
+
+
 def migrate(conn) -> int:
+    """Apply the migrations not yet recorded in schema_version. Postgres runs them inside the
+    caller's write transaction; SQLite commits after each step."""
+    steps = PG_MIGRATIONS if IS_PG else MIGRATIONS
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     row = conn.execute("SELECT version FROM schema_version").fetchone()
     current = row["version"] if row else 0
     if not row:
         conn.execute("INSERT INTO schema_version (version) VALUES (0)")
-    for n, step in enumerate(MIGRATIONS, 1):
+    for n, step in enumerate(steps, 1):
         if n > current:
             step(conn)
             conn.execute("UPDATE schema_version SET version = ?", (n,))
-            conn.commit()
-    return len(MIGRATIONS)
+            if not IS_PG:
+                conn.commit()
+    return len(steps)
 
 
 def init_db():
-    conn = get_db()
-    try:
-        migrate(conn)
-        conn.commit()
+    if IS_PG:
+        with write_tx() as conn:
+            migrate(conn)
         if os.getenv("SEED_DEMO", "0") == "1":
-            _seed_demo(conn)
-    finally:
-        conn.close()
+            with write_tx() as conn:
+                _seed_demo(conn)
+    else:
+        conn = get_db()
+        try:
+            migrate(conn)
+            conn.commit()
+            if os.getenv("SEED_DEMO", "0") == "1":
+                _seed_demo(conn)
+                conn.commit()
+        finally:
+            conn.close()
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -334,30 +583,26 @@ DEMO_USERS = [
 
 def _seed_demo(conn):
     """Demo accounts (password 'demo') each get their own copy of the sample project. Only with SEED_DEMO=1."""
-    cur = conn.cursor()
     qobu_data = QOBU_JSON_PATH.read_text(encoding="utf-8") if QOBU_JSON_PATH.exists() else None
     for uid, email, name, role in DEMO_USERS:
-        cur.execute("SELECT id FROM users WHERE lower(email) = lower(?)", (email,))
-        row = cur.fetchone()
+        row = conn.execute("SELECT id FROM users WHERE lower(email) = lower(?)", (email,)).fetchone()
         if row:
             uid = row["id"]
         else:
-            cur.execute("INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                        (uid, email, hash_pw("demo"), name, role, _now()))
+            conn.execute("INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                         (uid, email, hash_pw("demo"), name, role, _now()))
         if qobu_data is None or email == "rashad@stormtakeoff.com":
             continue  # rashad keeps an empty workspace to show isolation
         pid = "proj_qobu" if email == "elmir@stormtakeoff.com" else f"proj_qobu_{uid[-3:]}"
-        cur.execute("SELECT id FROM projects WHERE id = ?", (pid,))
-        if cur.fetchone():
+        if conn.execute("SELECT id FROM projects WHERE id = ?", (pid,)).fetchone():
             continue
         p = json.loads(qobu_data).get("project", {})
         now = _now()
-        cur.execute("""
+        conn.execute("""
             INSERT INTO projects (id, user_id, code, title, title_en, client, designer, issued, place, status, data_json, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (pid, uid, "qobu", p.get("name", "Qobu"), p.get("nameEn", "Qobu"), p.get("client", ""), p.get("designer", ""),
-                     p.get("issued", ""), p.get("place", ""), "ready", qobu_data, now, now))
-    conn.commit()
+                     (pid, uid, "qobu", p.get("name", "Qobu"), p.get("nameEn", "Qobu"), p.get("client", ""), p.get("designer", ""),
+                      p.get("issued", ""), p.get("place", ""), "ready", qobu_data, now, now))
 
 
 # -------------------------------------------------------------------- users
@@ -429,7 +674,7 @@ def record_event(user_id: Optional[str], kind: str, project_id: Optional[str] = 
 def count_request(user_id: str) -> None:
     with write_tx() as conn:
         conn.execute("""INSERT INTO usage_daily (user_id, day, requests) VALUES (?, ?, 1)
-                        ON CONFLICT(user_id, day) DO UPDATE SET requests = requests + 1""", (user_id, _today()))
+                        ON CONFLICT(user_id, day) DO UPDATE SET requests = usage_daily.requests + 1""", (user_id, _today()))
 
 
 def usage_summary(days: int = 30, recent: int = 100) -> Dict[str, Any]:
@@ -544,7 +789,7 @@ def usage_summary(days: int = 30, recent: int = 100) -> Dict[str, Any]:
 
 def _load_estimate_inputs(conn, project_id: str):
     adj = [_adjustment_row(r) for r in conn.execute(
-        "SELECT * FROM adjustments WHERE project_id = ? ORDER BY created_at, rowid", (project_id,)).fetchall()]
+        f"SELECT * FROM adjustments WHERE project_id = ? ORDER BY created_at, {ORD}", (project_id,)).fetchall()]
     mk = conn.execute("SELECT * FROM markups WHERE project_id = ? ORDER BY position", (project_id,)).fetchall()
     markups = [{"key": r["key"], "label": r["label"], "rate": float(r["rate"]), "base": r["base"]}
                for r in mk if r["key"] != "__none__"] if mk else None
@@ -614,8 +859,8 @@ def get_project_row(project_id: str) -> Optional[Dict[str, Any]]:
 
 def project_buildings(project_id: str) -> List[Dict[str, Any]]:
     with connection() as conn:
-        rows = conn.execute("""SELECT building_id, building_label, MIN(rowid) AS first FROM documents WHERE project_id = ?
-                               GROUP BY building_id ORDER BY first""", (project_id,)).fetchall()
+        rows = conn.execute(f"""SELECT building_id, MIN(building_label) AS building_label, MIN({ORD}) AS first
+                                FROM documents WHERE project_id = ? GROUP BY building_id ORDER BY first""", (project_id,)).fetchall()
     return [{"id": r["building_id"], "az": r["building_label"], "en": r["building_label"], "short": r["building_label"][:24]} for r in rows]
 
 
@@ -791,15 +1036,15 @@ def get_version(project_id: str, version_id: str) -> Optional[Dict[str, Any]]:
 
 def project_documents(project_id: str) -> List[Dict[str, Any]]:
     with connection() as conn:
-        rows = conn.execute("""SELECT id, code, file, building_id, building_label, discipline, pages, size, status, error, created_at
-                               FROM documents WHERE project_id = ? ORDER BY created_at, rowid""", (project_id,)).fetchall()
+        rows = conn.execute(f"""SELECT id, code, file, building_id, building_label, discipline, pages, size, status, error, created_at
+                                FROM documents WHERE project_id = ? ORDER BY created_at, {ORD}""", (project_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
 def document_results(project_id: str) -> List[Dict[str, Any]]:
     with connection() as conn:
-        rows = conn.execute("""SELECT result_json FROM documents WHERE project_id = ? AND status = 'done' AND result_json IS NOT NULL
-                               ORDER BY created_at, rowid""", (project_id,)).fetchall()
+        rows = conn.execute(f"""SELECT result_json FROM documents WHERE project_id = ? AND status = 'done' AND result_json IS NOT NULL
+                                ORDER BY created_at, {ORD}""", (project_id,)).fetchall()
     return [json.loads(r["result_json"]) for r in rows]
 
 
@@ -852,8 +1097,9 @@ def get_job(job_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, An
                 "SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued', 'running') AND created_at <= ? AND id != ?",
                 (d["created_at"], job_id)).fetchone()["n"] + 1
         params = json.loads(d["params_json"] or "{}")
-        docs = conn.execute("SELECT code, file, building_label, pages, status, error FROM documents WHERE id IN (SELECT value FROM json_each(?))",
-                            (json.dumps(params.get("document_ids", [])),)).fetchall()
+        ids = [str(i) for i in params.get("document_ids", [])]
+        docs = conn.execute(f"""SELECT code, file, building_label, pages, status, error FROM documents
+                                WHERE id IN ({", ".join("?" for _ in ids)}) ORDER BY created_at, {ORD}""", tuple(ids)).fetchall() if ids else []
     d["documents"] = [dict(r) for r in docs]
     d["warnings"] = json.loads(d.pop("warnings_json") or "[]")
     d["result"] = params.get("result")
@@ -865,7 +1111,7 @@ def get_job(job_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, An
 
 def claim_next_job() -> Optional[Dict[str, Any]]:
     with write_tx() as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE status = 'queued' AND cancel = 0 ORDER BY created_at, rowid LIMIT 1").fetchone()
+        row = conn.execute(f"SELECT * FROM jobs WHERE status = 'queued' AND cancel = 0 ORDER BY created_at, {ORD} LIMIT 1").fetchone()
         if not row:
             return None
         conn.execute("UPDATE jobs SET status = 'running', started_at = ? WHERE id = ?", (_now(), row["id"]))

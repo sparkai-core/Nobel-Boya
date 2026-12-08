@@ -56,6 +56,7 @@ async def lifespan(_app: FastAPI):
         log.warning("%d job(s) were interrupted by a restart and marked failed", interrupted)
     jobs.start_workers()
     yield
+    db.close_pool()
 
 
 app = FastAPI(title="Nobel BOQ API", version="4.0.0", lifespan=lifespan)
@@ -132,7 +133,9 @@ def sheet_image(path: str, t: Optional[str] = Query(None)):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "ocr": takeoff_engine.ocr_available()}
+    db_ok = db.ping()
+    body = {"ok": db_ok, "db": "postgres" if db.IS_PG else "sqlite", "ocr": takeoff_engine.ocr_available()}
+    return body if db_ok else JSONResponse(status_code=503, content=body)
 
 
 @app.get("/api/config")

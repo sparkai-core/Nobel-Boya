@@ -21,8 +21,8 @@ Browser: web app on Vercel (React + Vite, HashRouter), built with VITE_API_URL
   ▼
 FastAPI on Render (server/app.py) ── one Docker container, one instance
   ├─ auth.py            session tokens, sheet link tokens, login throttling, password rules
-  ├─ db.py              SQLite with numbered migrations: users, projects, documents, jobs,
-  │                     adjustments (+ log), mark-ups, versions, comparisons, usage
+  ├─ db.py              Postgres (Supabase, DATABASE_URL) or SQLite, numbered migrations: users,
+  │                     projects, documents, jobs, adjustments (+ log), mark-ups, versions, usage
   ├─ jobs.py            background reading of uploaded drawing sets, with page progress
   ├─ takeoff_engine.py  PDF → sheets, quantities with evidence boxes, checks
   ├─ estimate.py        the bill calculation (mirrored in app/src/lib/estimate.ts)
@@ -31,7 +31,7 @@ FastAPI on Render (server/app.py) ── one Docker container, one instance
   ├─ boq_comparator.py  client bill vs. the bill's effective quantities
   └─ admin.py           accounts and usage from the command line
 DATA_DIR (persistent disk in production)
-  ├─ tutulan.db         SQLite (WAL)
+  ├─ tutulan.db         SQLite (WAL), only when DATABASE_URL is not set
   ├─ .secret_key        signing key if SECRET_KEY is not set
   ├─ uploads/<project>/ the uploaded PDFs, kept so a project can be read again
   └─ sheets/<uuid>/     WebP renders per project (full + .t thumbnail)
@@ -82,6 +82,8 @@ Tests:
 cd server && py -3 -m pytest tests -q     # API, isolation, engine, recall, repository guard, calculation fixtures
 cd app && npm test                        # the browser calculation against the same fixtures
 ```
+
+Tests always use a throwaway SQLite database and ignore `DATABASE_URL`. To run them against Postgres, point `TEST_DATABASE_URL` at a scratch database (its `public` schema is wiped), for example `docker run -d -e POSTGRES_PASSWORD=pw -p 55432:5432 postgres:16` and `TEST_DATABASE_URL=postgresql://postgres:pw@127.0.0.1:55432/postgres`.
 
 After changing `server/estimate.py`, regenerate the shared fixtures with `py -3 server/tests/make_estimate_fixtures.py`, review the diff, and update `app/src/lib/estimate.ts` until `npm test` passes.
 
@@ -160,7 +162,7 @@ Unit-compatible (kg and t convert), one-to-one matching. Different element types
 
 ### 4.1 API on Render
 
-The service is defined in `render.yaml`: one Docker web service (`nobel-boq-api`), Standard plan, one instance (SQLite), a 10 GB disk at `/data`. `autoDeploy` rebuilds on every push to `main`; data on the disk is kept. The web app users open is the Vercel build (4.2); the API also serves its own copy of the app, which never falls back to the demo (`VITE_REQUIRE_SERVER=1` in the Dockerfile).
+The service is defined in `render.yaml`: one Docker web service (`nobel-boq-api`) in Frankfurt, Standard plan, one instance, a 10 GB disk at `/data` for uploads and sheet images. The database is Postgres on Supabase (Central EU, Frankfurt), reached through Supabase's session pooler (`DATABASE_URL`); writes are serialised with an advisory lock, so behaviour matches the SQLite build. `autoDeploy` rebuilds on every push to `main`; data on the disk is kept. The web app users open is the Vercel build (4.2); the API also serves its own copy of the app, which never falls back to the demo (`VITE_REQUIRE_SERVER=1` in the Dockerfile).
 
 **Accounts** (`server/admin.py`, run in the Render Shell; it switches to the disk's owner so files stay writable by the server):
 
@@ -175,9 +177,10 @@ python server/admin.py usage --days 30
 Without `--ask` a strong password is generated and printed once. Admins are accounts created with `--admin` or listed in `ADMIN_EMAILS`; they see the **Admin** page (usage of every account).
 
 **Backups and restore:**
-- Turn on disk snapshots (Render → service → **Disks**). Restoring a snapshot replaces the whole disk: database, uploads and sheet images together.
-- Extra copy from the Shell: `python -c "import sqlite3; s=sqlite3.connect('/data/tutulan.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d)"`, then download `/data/backup.db`. Do not copy `tutulan.db` while the app runs (WAL mode).
-- Restore a copy: stop the service (Render → **Suspend**), replace `/data/tutulan.db` with the backup and delete `tutulan.db-wal` and `tutulan.db-shm`, then **Resume**. Sheet images and uploads live in `/data/sheets` and `/data/uploads`; a database restore without them leaves projects whose images are missing.
+- Database: Supabase takes daily backups (Project → **Database** → **Backups**); restoring one replaces the whole database. For a copy of your own: `pg_dump "$DATABASE_URL" -Fc -f nobel.dump`, restored with `pg_restore -d "$DATABASE_URL" --clean nobel.dump`.
+- Files: turn on Render disk snapshots (service → **Disks**). Uploads and sheet images live in `/data/uploads` and `/data/sheets`.
+- Restore the database and the disk to the same day: a database restored without its files leaves projects whose images are missing, and files without their rows are simply unused.
+- Without `DATABASE_URL` (SQLite on the disk): copy with `python -c "import sqlite3; s=sqlite3.connect('/data/tutulan.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d)"`; to restore, suspend the service, replace `/data/tutulan.db`, delete `tutulan.db-wal` and `tutulan.db-shm`, and resume.
 
 **Troubleshooting**
 
@@ -196,7 +199,9 @@ Without `--ask` a strong password is generated and printed once. Admins are acco
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATA_DIR` | `/data` | Database, signing key, uploads, sheet images. Must be the persistent disk |
+| `DATA_DIR` | `/data` | Signing key, uploads, sheet images (and the SQLite database without `DATABASE_URL`). Must be the persistent disk |
+| `DATABASE_URL` | empty | Postgres connection string (Supabase session pooler). Empty: SQLite in `DATA_DIR` |
+| `DB_POOL_SIZE` | `8` | Postgres connections kept by the server |
 | `SECRET_KEY` | generated | Signs sessions and sheet links. Changing it signs everyone out |
 | `CORS_ORIGINS` | localhost dev ports | The web app's address(es), comma-separated |
 | `ALLOW_SIGNUP` | `0` | `1` lets anyone register from the sign-in page |

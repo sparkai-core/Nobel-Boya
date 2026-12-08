@@ -13,6 +13,17 @@ os.environ["OCR_DISABLED"] = "1"
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# Tests use a throwaway SQLite database, never DATABASE_URL (which may be production).
+# TEST_DATABASE_URL runs the same suite against a scratch Postgres; its public schema is wiped first.
+os.environ.pop("DATABASE_URL", None)
+if os.getenv("TEST_DATABASE_URL"):
+    os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
+    import psycopg  # noqa: E402
+
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as _c:
+        _c.execute("DROP SCHEMA public CASCADE")
+        _c.execute("CREATE SCHEMA public")
+
 import pymupdf  # noqa: E402
 import pytest  # noqa: E402
 

@@ -1,12 +1,14 @@
-# Render Blueprint for Nobel BOQ: one Docker web service with the API, the SQLite database,
-# uploaded drawing sets and sheet images on a persistent disk. The web app itself is served
-# by Vercel (nobel-boya.vercel.app), built with VITE_API_URL pointing at this service.
+# Render Blueprint for Nobel BOQ: one Docker web service with the API. The database is Postgres
+# on Supabase (DATABASE_URL); uploaded drawing sets and sheet images stay on the persistent disk.
+# The web app itself is served by Vercel (nobel-boya.vercel.app), built with VITE_API_URL
+# pointing at this service.
 #
 # Deploy: Render dashboard > New > Blueprint > pick this repository and the main branch.
 services:
   - type: web
     name: nobel-boq-api
     runtime: docker
+    region: frankfurt        # same region as the Supabase project
     dockerfilePath: ./Dockerfile
     dockerContext: .
     # A persistent disk needs a paid instance. Rasterising large drawing sets is memory-heavy;
@@ -22,6 +24,12 @@ services:
     envVars:
       - key: DATA_DIR
         value: /data
+      # Supabase > Connect > Session pooler connection string (IPv4), with the database password.
+      # Set it in the dashboard; it is never stored in the repository.
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "8"
       - key: PORT
         value: "8090"
       # Signs session tokens and sheet image links. Generated once and kept across deploys.
