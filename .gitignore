@@ -21,8 +21,6 @@ env/
 venv/
 .venv/
 ENV/
-.env
-.env.local
 .env.*.local
 .pytest_cache/
 
@@ -53,7 +51,6 @@ ehthumbs.db
 [Dd]esktop.ini
 
 # Editor & IDE Directories
-.vscode/
 .idea/
 *.sublime-project
 *.sublime-workspace
@@ -70,3 +67,4 @@ app/public/sheets/*/
 
 # Local production-like run
 .localdata/
+config.bat

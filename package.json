@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "description": "Nobel BOQ: bill of quantities generated from drawing packages, with every quantity traced to its sheet.",
+  "dependencies": {
+    "dotenv": "^8.2.0",
+    "node-fetch": "^3.3.2"
+  },
   "scripts": {
     "dev": "npm --prefix app run dev",
     "build": "npm ci --prefix app --include=dev && npm run build --prefix app",

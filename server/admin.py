@@ -32,8 +32,13 @@ def _run_as_data_owner() -> None:
         return
     st = data_dir.stat()
     if st.st_uid != 0:
+        import pwd
         os.setgid(st.st_gid)
         os.setuid(st.st_uid)
+        try:
+            os.environ["HOME"] = pwd.getpwuid(st.st_uid).pw_dir  # libpq reads ~/.postgresql
+        except KeyError:
+            os.environ["HOME"] = "/tmp"
 
 
 _run_as_data_owner()
