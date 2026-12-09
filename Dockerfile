@@ -50,4 +50,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1
 
 # A mounted disk arrives owned by root: fix ownership, then drop to the unprivileged user.
-CMD ["sh", "-c", "mkdir -p \"$DATA_DIR/sheets\" && chown -R nobel \"$DATA_DIR\" && exec setpriv --reuid=10001 --regid=10001 --init-groups uvicorn app:app --app-dir server --host 0.0.0.0 --port \"${PORT:-8090}\" --proxy-headers --timeout-keep-alive 75"]
+# HOME must follow: libpq looks for ~/.postgresql/postgresql.crt on SSL connections and fails
+# on an unreadable /root instead of skipping the optional client certificate.
+CMD ["sh", "-c", "mkdir -p \"$DATA_DIR/sheets\" && chown -R nobel \"$DATA_DIR\" && HOME=/home/nobel exec setpriv --reuid=10001 --regid=10001 --init-groups uvicorn app:app --app-dir server --host 0.0.0.0 --port \"${PORT:-8090}\" --proxy-headers --timeout-keep-alive 75"]

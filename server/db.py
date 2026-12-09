@@ -76,8 +76,14 @@ def _pg_pool():
                 from psycopg.rows import dict_row
                 from psycopg_pool import ConnectionPool
 
+                from psycopg import errors
+
                 def configure(c):
-                    c.execute(f"CREATE SCHEMA IF NOT EXISTS {DB_SCHEMA}")
+                    try:
+                        c.execute(f"CREATE SCHEMA IF NOT EXISTS {DB_SCHEMA}")
+                        c.commit()
+                    except errors.UniqueViolation:  # another connection created it at the same moment
+                        c.rollback()
                     c.execute(f"SET search_path TO {DB_SCHEMA}")
                     c.commit()
 
