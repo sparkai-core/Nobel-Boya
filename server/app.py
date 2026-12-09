@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import shutil
 import uuid
 from contextlib import asynccontextmanager
@@ -218,7 +219,10 @@ def register(payload: dict, request: Request):
     if db.find_user_by_email(email):
         throttle.fail(email, ip)
         raise HTTPException(status_code=409, detail="An account with this email already exists. Sign in instead.")
-    user = db.create_user(email, pw, name)
+    try:
+        user = db.create_user(email, pw, name, enforce_limit=True)
+    except db.LimitReached:
+        raise HTTPException(status_code=403, detail="No more accounts can be created. Contact the administrator.")
     db.record_login(user["id"])
     db.record_event(user["id"], "login", None, {"registered": True})
     return _session(user)
@@ -844,6 +848,83 @@ def report_usage(payload: dict, user: dict = Depends(get_current_user)):
 @app.get("/api/admin/usage")
 def admin_usage(days: int = Query(30, ge=1, le=365), _admin: dict = Depends(require_admin)):
     return db.usage_summary(days=days)
+
+
+def _places() -> dict:
+    return {"limit": db.max_members(), "used": db.count_members()}
+
+
+def _limit_error() -> HTTPException:
+    return HTTPException(status_code=409, detail=f"All {db.max_members()} accounts are in use. Disable an account to free a place.")
+
+
+def _new_password(payload: dict) -> tuple[str, bool]:
+    """The password the admin typed, or a generated one that is shown once."""
+    pw = str(payload.get("password") or "")
+    if not pw:
+        return secrets.token_urlsafe(12), True
+    problem = password_problem(pw)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    return pw, False
+
+
+def _admin_user(u: dict) -> dict:
+    return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"], "created_at": u["created_at"],
+            "last_login_at": u.get("last_login_at"), "disabled": bool(u.get("disabled")), "is_admin": db.is_admin(u)}
+
+
+def _target_user(user_id: str) -> dict:
+    u = db.find_user_by_id(user_id)
+    if not u:
+        raise HTTPException(status_code=404, detail="No such account.")
+    return u
+
+
+@app.get("/api/admin/users")
+def admin_users(_admin: dict = Depends(require_admin)):
+    return {"users": [_admin_user(u) for u in db.list_users()], **_places()}
+
+
+@app.post("/api/admin/users")
+def admin_create_user(payload: dict, _admin: dict = Depends(require_admin)):
+    email = str(payload.get("email", "")).strip().lower()
+    if not validate_email(email):
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    if db.find_user_by_email(email):
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    name = _clean(payload.get("name"), 80) or email.split("@")[0].replace(".", " ").title()
+    role = _clean(payload.get("role"), 80) or "Quantity Surveyor"
+    pw, generated = _new_password(payload)
+    try:
+        user = db.create_user(email, pw, name, role, enforce_limit=True)
+    except db.LimitReached:
+        raise _limit_error()
+    log.info("Admin %s created the account %s", _admin["email"], email)
+    return {"user": _admin_user(user), "password": pw if generated else None, **_places()}
+
+
+@app.post("/api/admin/users/{user_id}/password")
+def admin_reset_password(user_id: str, payload: dict, _admin: dict = Depends(require_admin)):
+    u = _target_user(user_id)
+    pw, generated = _new_password(payload)
+    db.set_password(u["id"], pw)
+    log.info("Admin %s set a new password for %s", _admin["email"], u["email"])
+    return {"password": pw if generated else None}
+
+
+@app.post("/api/admin/users/{user_id}/access")
+def admin_set_access(user_id: str, payload: dict, _admin: dict = Depends(require_admin)):
+    u = _target_user(user_id)
+    disabled = bool(payload.get("disabled"))
+    if disabled and u["id"] == _admin["id"]:
+        raise HTTPException(status_code=400, detail="You cannot disable your own account.")
+    try:
+        db.set_user_flags(u["id"], disabled=disabled, enforce_limit=True)
+    except db.LimitReached:
+        raise _limit_error()
+    log.info("Admin %s %s the account %s", _admin["email"], "disabled" if disabled else "enabled", u["email"])
+    return {"user": _admin_user(db.find_user_by_id(u["id"])), **_places()}
 
 
 # Built frontend for single-server deployments (Docker, VPS). On Render the app is served by Vercel.

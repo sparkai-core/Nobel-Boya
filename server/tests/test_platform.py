@@ -109,6 +109,46 @@ def test_signup_can_be_switched_off(client, monkeypatch):
     assert client.post("/api/auth/register", json={"email": "x@example.com", "password": "Correct-horse-9"}).status_code == 403
 
 
+def test_admin_manages_accounts_within_the_limit(client, monkeypatch):
+    admin = auth_headers(client)
+    plain = new_user(client, "not.an.admin@example.com")
+    monkeypatch.setenv("MAX_USERS", str(db.count_members() + 2))
+    assert client.get("/api/admin/users", headers=plain).status_code == 404
+    assert client.post("/api/admin/users", headers=plain, json={"email": "sneaky@example.com"}).status_code == 404
+
+    r = client.post("/api/admin/users", headers=admin, json={"email": "Team.One@example.com", "name": "Team One"})
+    assert r.status_code == 200, r.text
+    one = r.json()
+    assert one["user"]["email"] == "team.one@example.com" and one["password"] and one["used"] == one["limit"] - 1
+    assert client.post("/api/auth/login", json={"email": "team.one@example.com", "password": one["password"]}).status_code == 200
+    assert client.post("/api/admin/users", headers=admin, json={"email": "team.one@example.com"}).status_code == 409
+    assert client.post("/api/admin/users", headers=admin, json={"email": "weak@example.com", "password": "short"}).status_code == 400
+
+    two = client.post("/api/admin/users", headers=admin, json={"email": "team.two@example.com", "password": "Correct-horse-9"}).json()
+    assert two["password"] is None and two["used"] == two["limit"]
+    full = client.post("/api/admin/users", headers=admin, json={"email": "team.three@example.com"})
+    assert full.status_code == 409 and "in use" in full.json()["detail"]
+    assert db.find_user_by_email("team.three@example.com") is None
+    assert client.post("/api/auth/register", json={"email": "self.signup@example.com", "password": "Correct-horse-9"}).status_code == 403
+
+    uid = one["user"]["id"]
+    off = client.post(f"/api/admin/users/{uid}/access", headers=admin, json={"disabled": True}).json()
+    assert off["user"]["disabled"] is True and off["used"] == off["limit"] - 1
+    assert client.post("/api/auth/login", json={"email": "team.one@example.com", "password": one["password"]}).status_code == 403
+    assert client.post("/api/admin/users", headers=admin, json={"email": "team.three@example.com"}).status_code == 200
+    assert client.post(f"/api/admin/users/{uid}/access", headers=admin, json={"disabled": False}).status_code == 409
+
+    me = client.get("/api/auth/me", headers=admin).json()
+    assert client.post(f"/api/admin/users/{me['id']}/access", headers=admin, json={"disabled": True}).status_code == 400
+    two_id = two["user"]["id"]
+    reset = client.post(f"/api/admin/users/{two_id}/password", headers=admin, json={}).json()
+    assert client.post("/api/auth/login", json={"email": "team.two@example.com", "password": reset["password"]}).status_code == 200
+    assert client.post("/api/admin/users/user_nobody/password", headers=admin, json={}).status_code == 404
+    listing = client.get("/api/admin/users", headers=admin).json()
+    assert {"team.one@example.com", "team.two@example.com", "team.three@example.com"} <= {u["email"] for u in listing["users"]}
+    assert "password_hash" not in json.dumps(listing)
+
+
 def test_admin_cli_creates_accounts(capsys):
     import admin
     admin.main(["create-user", "--email", "cli.user@example.com", "--name", "Cli User"])

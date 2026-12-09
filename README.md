@@ -137,7 +137,7 @@ Unit-compatible (kg and t convert), one-to-one matching. Different element types
 - **Sessions:** HMAC-SHA256 signed tokens with expiry (`TOKEN_TTL_HOURS`). Signing key from `SECRET_KEY`, else generated once into `DATA_DIR/.secret_key`.
 - **Passwords:** PBKDF2-SHA256 with salt. Legacy hashes are upgraded on login. Minimum 8 characters for new accounts.
 - **Login throttling:** 5 failures per email or 20 per IP in 15 minutes. Behind a proxy this needs `FORWARDED_ALLOW_IPS` (set in the Dockerfile).
-- **Accounts:** created by an administrator (`server/admin.py`); self-registration is off unless `ALLOW_SIGNUP=1`. Disabled accounts are refused at sign-in and on every request.
+- **Accounts:** created by an administrator on the Admin page or with `server/admin.py`, up to `MAX_USERS` active accounts besides the admins; self-registration is off unless `ALLOW_SIGNUP=1`. Disabled accounts are refused at sign-in and on every request.
 - **Data isolation:** every project query is scoped to the owner; tests call every endpoint as another account and expect 404.
 - **Uploads:** PDF only, size, page and file-count limits; password-protected and damaged PDFs are refused before anything is queued; a repeated submit with the same `X-Upload-Id` returns the first job.
 - **Sheet images:** an uploaded project's images need a link token (`?t=`) signed for that user and project folder, valid for an hour. The bundled sample sheets are public.
@@ -164,7 +164,7 @@ Unit-compatible (kg and t convert), one-to-one matching. Different element types
 
 The service is defined in `render.yaml`: one Docker web service (`nobel-boq-api`) in Frankfurt, Standard plan, one instance, a 10 GB disk at `/data` for uploads and sheet images. The database is Postgres on Supabase (Central EU, Frankfurt), reached through Supabase's session pooler (`DATABASE_URL`); writes are serialised with an advisory lock, so behaviour matches the SQLite build. `autoDeploy` rebuilds on every push to `main`; data on the disk is kept. The web app users open is the Vercel build (4.2); the API also serves its own copy of the app, which never falls back to the demo (`VITE_REQUIRE_SERVER=1` in the Dockerfile).
 
-**Accounts** (`server/admin.py`, run in the Render Shell; it switches to the disk's owner so files stay writable by the server):
+**Accounts:** the Admin page creates accounts (the generated password is shown once), sets new passwords and disables or re-enables accounts. The same from the command line (`server/admin.py`, run in the Render Shell; it switches to the disk's owner so files stay writable by the server):
 
 ```bash
 python server/admin.py create-user --email boya@nobel.az --name "Boya" [--admin] [--ask]
@@ -208,6 +208,7 @@ Without `--ask` a strong password is generated and printed once. Admins are acco
 | `ALLOW_SIGNUP` | `0` | `1` lets anyone register from the sign-in page |
 | `SEED_DEMO` | `0` | `1` creates the demo accounts and the sample project (local and tests only) |
 | `ADMIN_EMAILS` | empty | Comma-separated emails that see the Admin page |
+| `MAX_USERS` | `4` | Active accounts allowed besides the admins; disabling one frees a place; `0` for no limit |
 | `MAX_CONCURRENT_TAKEOFFS` | `1` | Drawing sets read at once (worker threads) |
 | `MAX_PDF_MB` / `MAX_PDF_PAGES` | `200` / `500` | Limits per PDF |
 | `MAX_FILES_PER_UPLOAD` / `MAX_UPLOAD_TOTAL_MB` | `40` / `1000` | Limits per upload |

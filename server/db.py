@@ -661,16 +661,54 @@ def find_user_by_id(user_id: str):
     return dict(row) if row else None
 
 
-def create_user(email: str, password: str, name: str, role: str = "Quantity Surveyor", admin: bool = False) -> Dict[str, Any]:
+class LimitReached(Exception):
+    """Every account place allowed by MAX_USERS is taken."""
+
+
+def max_members() -> int:
+    """How many active accounts besides the admins may exist; 0 means no limit."""
+    try:
+        return max(0, int(os.getenv("MAX_USERS", "4") or 0))
+    except ValueError:
+        return 4
+
+
+def _members(conn) -> int:
+    admins = admin_emails()
+    rows = conn.execute("SELECT email FROM users WHERE disabled = 0 AND is_admin = 0").fetchall()
+    return sum(1 for r in rows if r["email"].lower() not in admins)
+
+
+def count_members() -> int:
+    with connection() as conn:
+        return _members(conn)
+
+
+def _check_place(conn, email: str) -> None:
+    limit = max_members()
+    if limit and email.lower() not in admin_emails() and _members(conn) >= limit:
+        raise LimitReached(limit)
+
+
+def create_user(email: str, password: str, name: str, role: str = "Quantity Surveyor", admin: bool = False,
+                enforce_limit: bool = False) -> Dict[str, Any]:
     uid = f"user_{uuid.uuid4().hex[:12]}"
+    email = email.strip().lower()
     with write_tx() as conn:
+        if enforce_limit and not admin:
+            _check_place(conn, email)
         conn.execute("INSERT INTO users (id, email, password_hash, name, role, created_at, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (uid, email.strip().lower(), hash_pw(password), name, role, _now(), 1 if admin else 0))
+                     (uid, email, hash_pw(password), name, role, _now(), 1 if admin else 0))
     return find_user_by_id(uid)
 
 
-def set_user_flags(user_id: str, *, disabled: Optional[bool] = None, admin: Optional[bool] = None) -> None:
+def set_user_flags(user_id: str, *, disabled: Optional[bool] = None, admin: Optional[bool] = None,
+                   enforce_limit: bool = False) -> None:
     with write_tx() as conn:
+        if enforce_limit and disabled is False:
+            row = conn.execute("SELECT email, disabled, is_admin FROM users WHERE id = ?", (user_id,)).fetchone()
+            if row and row["disabled"] and not row["is_admin"]:
+                _check_place(conn, row["email"])
         if disabled is not None:
             conn.execute("UPDATE users SET disabled = ? WHERE id = ?", (1 if disabled else 0, user_id))
         if admin is not None:

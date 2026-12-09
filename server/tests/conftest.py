@@ -10,6 +10,7 @@ os.environ["SEED_DEMO"] = "1"
 os.environ["ALLOW_SIGNUP"] = "1"
 os.environ["ADMIN_EMAILS"] = "elmir@stormtakeoff.com"
 os.environ["OCR_DISABLED"] = "1"
+os.environ["MAX_USERS"] = "0"  # the suite registers many accounts; the limit has its own test
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

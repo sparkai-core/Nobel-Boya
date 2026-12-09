@@ -47,6 +47,9 @@ services:
       # Comma-separated emails that see the Admin page (usage of every account).
       - key: ADMIN_EMAILS
         sync: false
+      # Active accounts besides the admins.
+      - key: MAX_USERS
+        value: "4"
       # Drawing sets processed at the same time. Each one can use several hundred MB.
       - key: MAX_CONCURRENT_TAKEOFFS
         value: "1"

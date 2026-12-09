@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Navigate } from "react-router-dom";
-import { RefreshCw } from "lucide-react";
+import { Copy, KeyRound, RefreshCw, UserPlus } from "lucide-react";
 import { PageHead } from "../components/Shell";
 import { Segmented } from "../components/ui";
-import { fetchUsage, type UsageSummary } from "../lib/api";
+import {
+  createAccount,
+  fetchAccounts,
+  fetchUsage,
+  resetAccountPassword,
+  setAccountDisabled,
+  type AccountPlaces,
+  type AdminUser,
+  type UsageSummary,
+} from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useApp } from "../lib/store";
 
@@ -33,6 +42,184 @@ function when(iso: string | null | undefined): string {
   const stamp = iso.length === 10 ? iso : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   if (days <= 0) return `${stamp}`;
   return `${stamp} (${days} d)`;
+}
+
+type Credentials = { name: string; email: string; password: string };
+
+function TeamAccounts({ onChanged }: { onChanged: () => void }) {
+  const t = useT();
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [places, setPlaces] = useState<AccountPlaces>({ limit: 0, used: 0 });
+  const [form, setForm] = useState({ name: "", email: "", password: "" });
+  const [issued, setIssued] = useState<Credentials | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const load = useCallback(() => {
+    fetchAccounts()
+      .then((r) => {
+        setUsers(r.users);
+        setPlaces({ limit: r.limit, used: r.used });
+      })
+      .catch((err) => setError(err?.message || t("Could not load accounts")));
+  }, [t]);
+
+  useEffect(load, [load]);
+
+  const run = async (job: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await job();
+      load();
+      onChanged();
+    } catch (err) {
+      setError((err as Error)?.message || t("Something went wrong"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const full = places.limit > 0 && places.used >= places.limit;
+
+  const create = (e: FormEvent) => {
+    e.preventDefault();
+    run(async () => {
+      const r = await createAccount({ email: form.email.trim(), name: form.name.trim(), password: form.password || undefined });
+      setIssued({ name: r.user.name, email: r.user.email, password: r.password ?? form.password });
+      setCopied(false);
+      setForm({ name: "", email: "", password: "" });
+    });
+  };
+
+  const newPassword = (u: AdminUser) => {
+    if (!window.confirm(t("Give {name} a new password? The old one stops working.", { name: u.name }))) return;
+    run(async () => {
+      const r = await resetAccountPassword(u.id);
+      if (r.password) {
+        setIssued({ name: u.name, email: u.email, password: r.password });
+        setCopied(false);
+      }
+    });
+  };
+
+  const toggle = (u: AdminUser) => {
+    if (!u.disabled && !window.confirm(t("Disable {name}? They are signed out and cannot sign in until enabled again. Their projects are kept.", { name: u.name }))) return;
+    run(async () => {
+      await setAccountDisabled(u.id, !u.disabled);
+    });
+  };
+
+  const copy = () => {
+    if (!issued) return;
+    navigator.clipboard
+      ?.writeText(`${issued.email}\n${issued.password}`)
+      .then(() => setCopied(true))
+      .catch(() => setCopied(false));
+  };
+
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>{t("Team accounts")}</h2>
+        <span className="muted small">
+          {places.limit
+            ? t("{used} of {limit} account places used. Admins do not take a place; disabling an account frees one.", { used: places.used, limit: places.limit })
+            : t("{used} active accounts", { used: places.used })}
+        </span>
+      </header>
+
+      {issued ? (
+        <div className="notice admin-issued" role="status">
+          <div>
+            <strong>{t("Give these to {name} privately. The password is shown only now.", { name: issued.name })}</strong>
+            <div className="admin-cred">
+              <span className="muted small">{t("Email")}</span> <code>{issued.email}</code>
+              <span className="muted small">{t("Password")}</span> <code>{issued.password}</code>
+            </div>
+          </div>
+          <div className="admin-issued-actions">
+            <button type="button" className="btn btn-ghost" onClick={copy}>
+              <Copy size={15} /> {copied ? t("Copied") : t("Copy")}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setIssued(null)}>
+              {t("Done")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <form className="admin-new-account" onSubmit={create} noValidate>
+        <label className="field">
+          <span>{t("Name")}</span>
+          <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} disabled={full} />
+        </label>
+        <label className="field">
+          <span>{t("Email")}</span>
+          <input className="input" type="email" autoComplete="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} disabled={full} />
+        </label>
+        <label className="field">
+          <span>{t("Password")}</span>
+          <input
+            className="input"
+            type="text"
+            autoComplete="new-password"
+            placeholder={t("Leave empty to generate one")}
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            disabled={full}
+          />
+        </label>
+        <button type="submit" className="btn btn-primary" disabled={busy || full || !form.email.trim()}>
+          <UserPlus size={15} /> {t("Create account")}
+        </button>
+      </form>
+      {full ? <p className="muted small">{t("All account places are in use. Disable an account to add someone new.")}</p> : null}
+      {error ? <p className="notice notice-bad">{error}</p> : null}
+
+      <div className="scroll">
+        <table className="boq admin-table">
+          <thead>
+            <tr>
+              <th scope="col">{t("Account")}</th>
+              <th scope="col">{t("Created")}</th>
+              <th scope="col">{t("Last sign-in")}</th>
+              <th scope="col" className="num">{t("Actions")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((u) => (
+              <tr key={u.id} className={u.disabled ? "muted" : ""}>
+                <td>
+                  <strong>{u.name}</strong>
+                  <div className="muted small">
+                    {u.email}
+                    {u.is_admin ? ` · ${t("admin")}` : ""}
+                    {u.disabled ? ` · ${t("disabled")}` : ""}
+                  </div>
+                </td>
+                <td className="small">{when(u.created_at)}</td>
+                <td className="small">{when(u.last_login_at)}</td>
+                <td className="num">
+                  <div className="admin-row-actions">
+                    <button type="button" className="btn btn-ghost" onClick={() => newPassword(u)} disabled={busy}>
+                      <KeyRound size={15} /> {t("New password")}
+                    </button>
+                    {u.is_admin ? null : (
+                      <button type="button" className="btn btn-ghost" onClick={() => toggle(u)} disabled={busy || (u.disabled && full)}>
+                        {u.disabled ? t("Enable") : t("Disable")}
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
 }
 
 export function AdminPage() {
@@ -84,6 +271,7 @@ export function AdminPage() {
         }
       />
       {error ? <p className="notice notice-bad">{error}</p> : null}
+      <TeamAccounts onChanged={load} />
       {data ? (
         <>
           <section className="admin-totals">
@@ -134,7 +322,7 @@ export function AdminPage() {
           <section className="card">
             <header className="card-head">
               <h2>{t("Accounts")}</h2>
-              <span className="muted small">{t("Newest activity first. Create, reset or disable accounts with server/admin.py in the Render Shell.")}</span>
+              <span className="muted small">{t("Activity of every account in the chosen period.")}</span>
             </header>
             <div className="scroll">
               <table className="boq admin-table">

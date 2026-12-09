@@ -371,3 +371,33 @@ export type UsageSummary = {
 export function fetchUsage(days = 30): Promise<UsageSummary> {
   return request(`/admin/usage?days=${days}`, { headers: getHeaders() }, "Could not load usage");
 }
+
+export type AdminUser = {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  created_at: string;
+  last_login_at: string | null;
+  disabled: boolean;
+  is_admin: boolean;
+};
+
+/** limit 0 means no limit; used counts active accounts besides the admins. */
+export type AccountPlaces = { limit: number; used: number };
+
+export function fetchAccounts(): Promise<AccountPlaces & { users: AdminUser[] }> {
+  return request("/admin/users", { headers: getHeaders() }, "Could not load accounts");
+}
+
+export function createAccount(body: { email: string; name: string; password?: string }): Promise<AccountPlaces & { user: AdminUser; password: string | null }> {
+  return request("/admin/users", { method: "POST", headers: getHeaders(), body: JSON.stringify(body) }, "Could not create the account");
+}
+
+export function resetAccountPassword(id: string, password?: string): Promise<{ password: string | null }> {
+  return request(`/admin/users/${encodeURIComponent(id)}/password`, { method: "POST", headers: getHeaders(), body: JSON.stringify({ password: password || "" }) }, "Could not set the password");
+}
+
+export function setAccountDisabled(id: string, disabled: boolean): Promise<AccountPlaces & { user: AdminUser }> {
+  return request(`/admin/users/${encodeURIComponent(id)}/access`, { method: "POST", headers: getHeaders(), body: JSON.stringify({ disabled }) }, "Could not change the account");
+}

@@ -9,6 +9,7 @@
     python server/admin.py usage [--days 30]
 
 Without --ask (or --password), a strong password is generated and printed once.
+MAX_USERS (default 4, 0 for no limit) caps the active accounts besides the admins.
 """
 from __future__ import annotations
 
@@ -81,7 +82,10 @@ def cmd_create(a) -> None:
         sys.exit("An account with this email already exists. Use reset-password to set a new password.")
     pw, generated = _password(a.password, a.ask)
     name = (a.name or email.split("@")[0].replace(".", " ").title())[:80]
-    db.create_user(email, pw, name, a.role, admin=a.admin)
+    try:
+        db.create_user(email, pw, name, a.role, admin=a.admin, enforce_limit=True)
+    except db.LimitReached:
+        sys.exit(f"All {db.max_members()} account places (MAX_USERS) are in use. Disable an account first.")
     print(f"Created {email} ({name}){' as admin' if a.admin else ''}.")
     if generated:
         print(f"Password: {pw}")
@@ -99,7 +103,10 @@ def cmd_reset(a) -> None:
 
 def cmd_flag(a, **flags) -> None:
     u = _user(a.email)
-    db.set_user_flags(u["id"], **flags)
+    try:
+        db.set_user_flags(u["id"], enforce_limit=True, **flags)
+    except db.LimitReached:
+        sys.exit(f"All {db.max_members()} account places (MAX_USERS) are in use. Disable another account first.")
     print(f"{u['email']}: {', '.join(f'{k}={v}' for k, v in flags.items())}")
 
 
