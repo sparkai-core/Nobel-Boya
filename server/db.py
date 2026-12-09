@@ -33,6 +33,9 @@ QOBU_JSON_PATH = Path(__file__).resolve().parents[1] / "app" / "src" / "data" / 
 
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 IS_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+# Supabase publishes the "public" schema through its Data API; the app's tables live in their own
+# schema, which the Data API does not expose.
+DB_SCHEMA = re.sub(r"[^a-z0-9_]", "", os.getenv("DB_SCHEMA", "nobel").lower()) or "nobel"
 # insertion order of rows: SQLite's rowid, a serial column in Postgres
 ORD = "seq" if IS_PG else "rowid"
 _WRITE_LOCK_KEY = 7310_2026
@@ -56,6 +59,8 @@ class _PgConn:
         self._c = conn
 
     def execute(self, sql: str, params=()):
+        if not params:
+            return self._c.execute(sql)  # no placeholder parsing: lets DO blocks use format('%I')
         return self._c.execute(sql.replace("?", "%s"), params)
 
 
@@ -70,11 +75,17 @@ def _pg_pool():
             if _pool is None:
                 from psycopg.rows import dict_row
                 from psycopg_pool import ConnectionPool
+
+                def configure(c):
+                    c.execute(f"CREATE SCHEMA IF NOT EXISTS {DB_SCHEMA}")
+                    c.execute(f"SET search_path TO {DB_SCHEMA}")
+                    c.commit()
+
                 # prepare_threshold=None: no server-side prepared statements, which poolers in
                 # transaction mode do not support
                 _pool = ConnectionPool(DATABASE_URL, min_size=1, max_size=int(os.getenv("DB_POOL_SIZE", "8")),
                                        kwargs={"row_factory": dict_row, "prepare_threshold": None},
-                                       timeout=30, open=True)
+                                       configure=configure, timeout=30, open=True)
     return _pool
 
 
@@ -533,7 +544,30 @@ def _pg_m1_schema(conn):
     """)
 
 
-PG_MIGRATIONS = [_pg_m1_schema]
+PG_TABLES = ["users", "projects", "user_rates", "boq_comparisons", "usage_events", "usage_daily", "adjustments",
+             "adjustment_log", "markups", "estimate_versions", "documents", "jobs", "schema_version"]
+
+
+def _pg_m2_lock_down(conn):
+    """Defence in depth on Supabase: only the server's own role reaches these tables. Row level
+    security without policies refuses every other role (the table owner is not affected), and the
+    Data API roles get no privileges even if the schema is ever exposed."""
+    for t in PG_TABLES:
+        conn.execute(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY")
+    conn.execute("""DO $$
+    DECLARE r text;
+    BEGIN
+      FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+          EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', current_schema(), r);
+          EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', current_schema(), r);
+          EXECUTE format('REVOKE USAGE ON SCHEMA %I FROM %I', current_schema(), r);
+        END IF;
+      END LOOP;
+    END $$""")
+
+
+PG_MIGRATIONS = [_pg_m1_schema, _pg_m2_lock_down]
 
 
 def migrate(conn) -> int:

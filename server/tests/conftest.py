@@ -21,6 +21,7 @@ if os.getenv("TEST_DATABASE_URL"):
     import psycopg  # noqa: E402
 
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as _c:
+        _c.execute("DROP SCHEMA IF EXISTS nobel CASCADE")
         _c.execute("DROP SCHEMA public CASCADE")
         _c.execute("CREATE SCHEMA public")
 

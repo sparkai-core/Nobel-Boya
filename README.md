@@ -202,6 +202,7 @@ Without `--ask` a strong password is generated and printed once. Admins are acco
 | `DATA_DIR` | `/data` | Signing key, uploads, sheet images (and the SQLite database without `DATABASE_URL`). Must be the persistent disk |
 | `DATABASE_URL` | empty | Postgres connection string (Supabase session pooler). Empty: SQLite in `DATA_DIR` |
 | `DB_POOL_SIZE` | `8` | Postgres connections kept by the server |
+| `DB_SCHEMA` | `nobel` | Postgres schema of the app's tables. Not `public`, which Supabase's Data API publishes; row level security is on and the `anon`/`authenticated` roles have no access |
 | `SECRET_KEY` | generated | Signs sessions and sheet links. Changing it signs everyone out |
 | `CORS_ORIGINS` | localhost dev ports | The web app's address(es), comma-separated |
 | `ALLOW_SIGNUP` | `0` | `1` lets anyone register from the sign-in page |
