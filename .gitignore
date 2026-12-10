@@ -68,3 +68,5 @@ app/public/sheets/*/
 # Local production-like run
 .localdata/
 config.bat
+
+# restored after malware cleanup
